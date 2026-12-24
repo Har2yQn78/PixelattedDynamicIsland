@@ -7,7 +7,28 @@ function box(x,y,a,b,c){
     for(let i=Math.max(0,x);i<Math.min(w,x+a);i++)
       p.writeUInt32BE(parseInt(c+'ff',16),(j*w+i)*4)
 }
-function save(name){return sharp(p,{raw:{width:w,height:h,channels:4}}).png().toFile('assets/'+name+'.png')}
+// Palette swaps use the same pixel coordinates for every heraldic variant.
+const source = '832036 df3940 ffe89b cb8139 fff6d8 221a36 352044 562747 86334a b64044 df5a41 f58748 ffb95e f3bd82 ffdf89 bc4646 773245 47213a 20182e 171527 54304a 191328 211326 fd5342 ffae55 120f21 201729'.split(' ')
+const variants = {
+  frost:'18429a 419aff ffffff 75c5ff ffffff 071639 0e2862 18428c 245fc6 4685df 73b9fa b0dbff e3f7ff dceeff ffffff 80baff 326597 183d73 092042 081635 295895 07112d 112744 e6f7ff bdefff 060e22 102347',
+  grove:'12614b 34b87c fff19e c0a855 fffde6 082026 0e3734 155447 227255 48935f 8dbf72 c2d882 f3e694 ddffc0 fff6b0 74b875 326653 18443c 0b2d26 081e1a 235742 061912 10261c f6d560 ffea79 061811 102d25',
+  iris:'63268c cd71fc fff5ff d69cfa fff4fa 210e44 361660 562492 8942af b75ac3 de7fb5 fda4c9 ffc6d7 f5c7ff fff4e7 aa5cc3 713c91 462466 291435 1c0c31 5c3089 170d2a 25132b ff9ac9 ffbfda 10091c 28163c'
+}
+function save(name){
+  const write = (buf, suffix) => sharp(buf,{raw:{width:w,height:h,channels:4}}).png().toFile('assets/'+name+suffix+'.png')
+  write(p,'')
+  for (const [id,palette] of Object.entries(variants)) {
+    const values=palette.split(' ')
+    if(values.length !== source.length) throw Error(id)
+    const map=new Map(source.map((v,i)=>[parseInt(v,16),parseInt(values[i],16)]))
+    const copy=Buffer.from(p)
+    for(let i=0;i<copy.length;i+=4){
+      const color=copy.readUIntBE(i,3)
+      if(map.has(color))copy.writeUIntBE(map.get(color),i,3)
+    }
+    write(copy,'-'+id)
+  }
+}
 const knight=[
 '          kkkkkkk',
 '        kkrRRRRRRkk',

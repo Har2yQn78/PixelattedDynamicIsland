@@ -11,6 +11,12 @@ Rectangle {
   required property var recording
   property var bars: []
   property bool peeking: false
+  readonly property var ink: Logic.theme(host.config.theme)
+  readonly property bool minimal: Logic.minimal(host.config.minimal === true, expanded, !!request, clockwork.ringing)
+  function minimize() {
+    host.save("minimal", host.config.minimal !== true)
+    expanded = false
+  }
   property bool expanded: false
   property string page: "Keep"
   property string selected: ""
@@ -37,16 +43,16 @@ Rectangle {
   onExpandedChanged: if (expanded) forceActiveFocus()
   onSessionChanged: if (message) message.value = ""
   Keys.onEscapePressed: expanded = false
-  color: "#17131f"
-  border.color: request ? "#ff7963" : "#c7924a"
-  border.width: 2
-  implicitWidth: expanded ? 484 : vertical ? 38 : peeking || host.alert ? 364 : summary === "SPQR" ? 166 : 292
-  implicitHeight: expanded ? 318 : vertical ? 170 : 32
+  color: root.ink.base
+  border.color: request ? root.ink.warning : root.ink.edge
+  border.width: minimal ? 0 : 2
+  implicitWidth: minimal ? (vertical ? 8 : 74) : expanded ? 484 : vertical ? 38 : peeking || host.alert ? 364 : summary === "SPQR" ? 166 : 292
+  implicitHeight: minimal ? (vertical ? 74 : 8) : expanded ? 318 : vertical ? 170 : 32
   clip: true
   FontLoader { id: pixel; source: "../assets/LegionPixel.ttf" }
   component Line: Text {
     textFormat: Text.PlainText
-    color: "#fff0cb"
+    color: root.ink.text
     font.family: "monospace"
     font.pixelSize: 13
     verticalAlignment: Text.AlignVCenter
@@ -56,7 +62,7 @@ Rectangle {
   component Rune: Line {
     font.family: pixel.name
     font.pixelSize: 20
-    color: "#f7c36e"
+    color: root.ink.accent
   }
   component Key: Rectangle {
     id: key
@@ -64,8 +70,8 @@ Rectangle {
     property bool hot: false
     signal hit()
     width: 84; height: 32
-    color: hot ? "#942d3e" : mouse.containsMouse ? "#493343" : "#2d2535"
-    border.color: activeFocus || mouse.containsMouse ? "#ffe198" : hot ? "#d69050" : "#51404a"
+    color: hot ? root.ink.hot : mouse.containsMouse ? root.ink.hover : root.ink.key
+    border.color: activeFocus || mouse.containsMouse ? root.ink.text : hot ? root.ink.edge : root.ink.line
     opacity: enabled ? 1 : 0.44
     activeFocusOnTab: enabled
     Accessible.role: Accessible.Button
@@ -81,13 +87,13 @@ Rectangle {
     property alias value: field.text
     property alias limit: field.maximumLength
     signal submit()
-    height: 34; color: "#100f1a"
-    border.color: field.activeFocus ? "#ffce7e" : "#695360"
+    height: 34; color: root.ink.inset
+    border.color: field.activeFocus ? root.ink.accent : root.ink.line
     TextInput {
       id: field
       anchors.fill: parent; anchors.margins: 7
       verticalAlignment: TextInput.AlignVCenter
-      clip: true; color: "#fff2cc"; font.family: "monospace"; font.pixelSize: 14
+      clip: true; color: root.ink.text; font.family: "monospace"; font.pixelSize: 14
       selectByMouse: true
       onAccepted: entry.submit()
       Keys.onEscapePressed: root.forceActiveFocus()
@@ -102,17 +108,41 @@ Rectangle {
         anchors.verticalCenter: parent.verticalCenter
         width: 3
         height: 2 + Math.floor((root.bars[index] || 0) * 9) * 2
-        color: index < 8 ? "#f8c46f" : "#df5f51"
+        color: index < 8 ? root.ink.accent : root.ink.peak
       }
     }
   }
   Item {
-    visible: !root.expanded
+    visible: root.minimal
+    anchors.fill: parent
+    Rectangle {
+      anchors.centerIn: parent
+      width: root.vertical ? (handle.containsMouse ? 4 : 2) : 64
+      height: root.vertical ? 64 : (handle.containsMouse ? 4 : 2)
+      color: handle.containsMouse ? root.ink.text : root.ink.edge
+    }
+    MouseArea {
+      id: handle
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      acceptedButtons: Qt.LeftButton | Qt.RightButton
+      Accessible.name: "Restore Pixel Island"
+      Accessible.role: Accessible.Button
+      Accessible.onPressAction: host.save("minimal",false)
+      onClicked: e => {
+        if (e.button === Qt.RightButton) root.open("Settings")
+        else host.save("minimal",false)
+      }
+    }
+  }
+  Item {
+    visible: !root.expanded && !root.minimal
     anchors.fill: parent
     Image {
       x: 8; y: root.vertical ? 10 : 5
       width: 22; height: 22; smooth: false
-      source: root.listening && player.art ? player.art : "../assets/knight.png"
+      source: root.listening && player.art ? player.art : "../assets/knight" + root.ink.suffix + ".png"
     }
     Item {
       x: root.vertical ? 19 : 38; y: root.vertical ? 40 : 16
@@ -123,7 +153,7 @@ Rectangle {
         text: root.summary
         font.family: root.summary === "SPQR" ? pixel.name : "monospace"
         font.pixelSize: root.summary === "SPQR" ? 20 : 13
-        color: "#ffce7d"
+        color: root.ink.accent
       }
     }
     Line {
@@ -131,7 +161,7 @@ Rectangle {
       anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
       text: clockwork.active && root.host.current !== "Watch" ? clockwork.display : root.time
     }
-    Rectangle { visible: !!root.request; x: 2; y: 2; width: 4; height: parent.height - 4; color: "#ff7858" }
+    Rectangle { visible: !!root.request; x: 2; y: 2; width: 4; height: parent.height - 4; color: root.ink.warning }
     Meter { visible: !root.vertical && root.listening && root.bars.length > 0; x: root.width - 66; y: 16 }
     MouseArea {
       anchors.fill: parent
@@ -166,6 +196,7 @@ Rectangle {
       Standard {
         visible: root.page === "Keep"
         width: 460
+        ink: root.ink
         knightName: root.knight
         animate: visible && !host.config.reduceMotion
       }
@@ -177,7 +208,7 @@ Rectangle {
           Rune { width: 158; text: root.time; font.pixelSize: 50 }
           Column {
             Line { width: 284; text: Qt.formatDate(new Date(root.now), "dddd, d MMMM") }
-            Line { width: 284; color: "#f5bc75"; text: bridge.sessionList.length + " agents    " + shelf.count + " files    " + (clockwork.active ? clockwork.display : "Watch idle") }
+            Line { width: 284; color: root.ink.accent; text: bridge.sessionList.length + " agents    " + shelf.count + " files    " + (clockwork.active ? clockwork.display : "Watch idle") }
           }
         }
         Key { width: 460; title: player.available ? player.title + "  /  " + player.artist : "Music · Waiting for a player"; onHit: root.open("Music") }
@@ -186,12 +217,12 @@ Rectangle {
       Item {
         visible: root.page === "Music"
         anchors.fill: parent
-        Image { width: 100; height: 100; smooth: false; fillMode: Image.PreserveAspectCrop; source: player.art || "../assets/knight.png" }
+        Image { width: 100; height: 100; smooth: false; fillMode: Image.PreserveAspectCrop; source: player.art || "../assets/knight" + root.ink.suffix + ".png" }
         Column {
           x: 116; spacing: 5
           Rune { width: 342; text: player.available ? (player.identity || "MPRIS").toUpperCase() : "NO PLAYER" }
           Line { width: 342; text: player.title || "Waiting for playback"; font.pixelSize: 18; font.bold: true }
-          Line { width: 342; text: [player.artist,player.album].filter(Boolean).join("  /  "); color: "#d1b3ac" }
+          Line { width: 342; text: [player.artist,player.album].filter(Boolean).join("  /  "); color: root.ink.muted }
           Row {
             spacing: 8
             Line { width: 145; text: Logic.duration(player.position) + " / " + Logic.duration(player.length) }
@@ -207,7 +238,7 @@ Rectangle {
               Rectangle {
                 required property int index
                 width: 5; height: 10
-                color: player.length && index < 66 * player.position / player.length ? "#f8bd63" : "#503846"
+                color: player.length && index < 66 * player.position / player.length ? root.ink.accent : root.ink.line
               }
             }
           }
@@ -248,7 +279,7 @@ Rectangle {
           Key { width: 86; title: "Terminal"; enabled: !!root.session; onHit: bridge.focusTerminal(root.session) }
         }
         Line {
-          width: 460; color: "#ffc276"
+          width: 460; color: root.ink.accent
           text: root.request ? "Permission · " + request.tool + "   (" + bridge.pending.length + " pending)" :
             root.session ? bridge.displayState(root.session) + "   " + (root.session.tool || "") : "Connect an agent with pixel-island-agent-setup"
         }
@@ -261,7 +292,7 @@ Rectangle {
             id: details
             textFormat: Text.PlainText
             width: 450; wrapMode: Text.Wrap
-            font.family: "monospace"; font.pixelSize: 13; color: "#fff0cb"
+            font.family: "monospace"; font.pixelSize: 13; color: root.ink.text
             text: root.request ? [request.cwd,request.title,request.detail].filter(Boolean).join("\n") :
               root.session ? [root.session.title,root.session.detail,root.session.message].filter(Boolean).join("\n") : "Scan finds existing sessions. Hooks enable live updates and supported permission requests."
             onTextChanged: scroll.contentY = 0
@@ -326,9 +357,9 @@ Rectangle {
       }
       Column {
         visible: root.page === "Settings"
-        spacing: 8
+        spacing: 5
         onVisibleChanged: if (visible) nickname.value = root.knight
-        Line { text: "Knight name"; color: "#f7c36e" }
+        Line { text: "Knight name"; color: root.ink.accent }
         Row {
           spacing: 8
           Entry {
@@ -338,12 +369,33 @@ Rectangle {
           }
           Key { width: 102; hot: true; title: "Save"; onHit: nickname.submit() }
         }
-        Line { text: "Dock position"; color: "#f7c36e" }
+        Line { text: "Dock position"; color: root.ink.accent }
         Grid {
           columns: 4; spacing: 4
           Repeater {
-            model: ["top","bottom","left","right","top-left","top-right","bottom-left","bottom-right"]
+            model: ["top","bottom","left","right"]
             Key { required property string modelData; width: 112; height: 28; title: modelData; hot: host.edge === modelData; onHit: host.save("edge",modelData) }
+          }
+        }
+        Line { text: "Theme"; color: root.ink.accent }
+        Row {
+          spacing: 4
+          Repeater {
+            model: ["Legion","Frost","Grove","Iris"]
+            Key {
+              required property string modelData
+              readonly property string themeId: modelData.toLowerCase()
+              readonly property var sample: Logic.theme(themeId)
+              width: 112; height: 28
+              title: modelData
+              hot: root.ink.suffix === sample.suffix
+              Rectangle {
+                x: 7; y: 9; width: 10; height: 10
+                color: parent.sample.hot
+                border.color: parent.sample.accent
+              }
+              onHit: host.save("theme", themeId)
+            }
           }
         }
         Row {
@@ -360,13 +412,18 @@ Rectangle {
         }
       }
     }
-    Rectangle { y: 260; width: 460; height: 1; color: "#60414a" }
+    Rectangle { y: 260; width: 460; height: 1; color: root.ink.line }
     Line {
-      y: 268; height: 26; width: 368
-      color: "#f0c380"
+      y: 268; height: 26; width: 266
+      color: root.ink.accent
       text: root.request ? "Review · " + request.agent + "  /  " + request.project :
         host.alert || (host.loopA >= 0 ? "Loop  " + Logic.duration(host.loopA) + " — " + (host.loopB >= 0 ? Logic.duration(host.loopB) : "...") :
         root.knight + "    /    " + (clockwork.active ? clockwork.display : root.time))
+    }
+    Key {
+      x: 278; y: 266; width: 98; height: 30
+      title: host.config.minimal ? "Restore" : "Minimal"
+      onHit: root.minimize()
     }
     Key { x: 382; y: 266; width: 78; height: 30; title: "Close"; onHit: root.expanded = false }
   }

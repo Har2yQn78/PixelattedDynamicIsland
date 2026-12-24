@@ -1,6 +1,6 @@
 # Pixel Island
 
-An opaque medieval pixel-art island for Omarchy 4, built with Qt Quick and Quickshell. Dock a knight at any edge or corner. The island switches between what is playing, what needs your attention and how much time is left on your watch.
+An opaque medieval pixel-art island for Omarchy 4, built with Qt Quick and Quickshell. Dock a knight at any of the four screen edges. The island switches between what is playing, what needs your attention and how much time is left on your watch.
 
 ![Idle music strip, Keep and Music panels with sample data](preview.png)
 
@@ -21,16 +21,24 @@ The plugin uses the desktop's Python 3, Bash, jq, procps, wl-clipboard, notify-s
 
 Right-click the compact island to open **Settings**. Enter a knight name and press **Save** or Enter. The default is **Knight**. The example name in the screenshots is local to the preview.
 
-Choose top, bottom, left, right or one of four corners. Left and right use a vertical strip. Click the monitor button to cycle through connected displays and Follow focus. A missing pinned screen falls back to the first display until it reconnects. Gap adjusts the edge offset in eight-pixel steps. Turn off motion for a still knight and no visualizer.
+Choose **Legion** (burgundy and gold, the default), **Frost** (blue and white), **Grove** (green and mint) or **Iris** (violet and pink). Each preset changes the panels, controls, knight and castle immediately.
 
-![Settings and Agents panels with sample data](settings.png)
+![All four themes](themes.png)
+
+Choose top, bottom, left or right. Earlier corner settings now dock at the center of the corresponding top or bottom edge. Left and right use a vertical strip. Click the monitor button to cycle through connected displays and Follow focus. A missing pinned screen falls back to the first display until it reconnects. Gap adjusts the edge offset in eight-pixel steps. Turn off motion for a still knight and no visualizer.
+
+Click **Minimal** on any open panel to leave a thin handle at the selected edge. Hover to highlight it, click to restore the compact strip or right-click to open Settings. This choice survives restarts. Pending permissions and timer alarms temporarily bring the island back. **Close** returns to the selected mode.
+
+![Minimal handle, Settings and Agents panels with sample data](settings.png)
 
 Preferences are stored in ~/.config/omarchy/pixel-island.json. Manual edits reload automatically. An optional configuration might look like this
 
 ```json
 {
   "knightName": "Ser Harry",
-  "edge": "bottom-right",
+  "edge": "bottom",
+  "theme": "frost",
+  "minimal": false,
   "screen": "",
   "gap": 8,
   "reduceMotion": false,
@@ -65,6 +73,7 @@ OpenCode and Antigravity are also supported by the helper. Connect individual ag
 
 ```bash
 omarchy-shell pixelisland toggle
+omarchy-shell pixelisland toggleMinimal
 omarchy-shell pixelisland open Music
 omarchy-shell pixelisland dock left
 omarchy-shell pixelisland timer 1500
@@ -81,7 +90,7 @@ omarchy plugin remove io.github.har2yqn78.pixel-island
 
 Island.qml connects Quickshell to the UI in ui/Board.qml. New activity, placement, naming and loop rules live in src/logic.ts. Run `node tools/build.mjs` with Node 24 to regenerate ui/Logic.js. Quickshell loads the generated script. Node is only needed for development. QML bindings and the OpenCode adapter use JavaScript. Python handles agent hooks, discovery, setup and transcript processing. No separate daemon is required.
 
-Run `bash tests/check.sh` and `omarchy-plugin-validate .` before contributing. Run tools/Preview.qml with a Qt 6 QML runner from the repository root to regenerate the previews. Rebuild art with `node tools/art.cjs` using sharp and the font with `python3 tools/typeface.py` using fontTools and Python 3.10+.
+Run `bash tests/check.sh` and `omarchy-plugin-validate .` before contributing. Run tools/Preview.qml and tools/Themes.qml with a Qt 6 QML runner from the repository root to regenerate the previews. Rebuild art with `node tools/art.cjs` using sharp and the font with `python3 tools/typeface.py` using fontTools and Python 3.10+.
 
 ## Credits
 

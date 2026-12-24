@@ -4,7 +4,7 @@ Window {
   id: demo
   visible: true
   width: 1032; height: 436
-  property var config: ({knightName:"Ser Harry",reduceMotion:true})
+  property var config: ({knightName:"Ser Harry",reduceMotion:true,theme:"frost"})
   property string edge: "top"
   property int gap: 0
   property string current: "Music"
@@ -47,7 +47,7 @@ Window {
   }
   Rectangle {
     anchors.fill: parent; color: "#312538"
-    Sample { id: compact; x: 370; y: 26 }
+    Sample { id: compact; x: (parent.width-width)/2; y: 26 }
     Sample { id: left; x: 22; y: 88; expanded: true }
     Sample { id: right; x: 526; y: 88; expanded: true; page: "Music" }
   }
@@ -58,9 +58,11 @@ Window {
       if (step === 0 || step === 2) {
         const name = step === 0 ? "preview.png" : "settings.png"
         demo.contentItem.grabToImage(function(r){r.saveToFile(name)})
-      } else if (step === 1) { left.open("Settings"); right.open("Agents") }
+      } else if (step === 1) { left.open("Settings"); right.open("Agents"); demo.save("minimal",true) }
       else if (step === 3) { left.open("Watch"); right.open("Shelf"); demo.edge = "right" }
-      else if (step === 4) Qt.quit()
+      else if (step === 4) { if (!compact.minimal || compact.width !== 8) throw Error("side handle"); mock.ringing = true }
+      else if (step === 5) { if (compact.minimal) throw Error("alarm"); mock.ringing = false; compact.minimize() }
+      else if (step === 6) { if (compact.minimal) throw Error("restore"); Qt.quit() }
       step++
     }
   }

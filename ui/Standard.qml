@@ -2,6 +2,7 @@ import QtQuick
 
 Item {
   id: standard
+  required property var ink
   FontLoader { id: pixel; source: "../assets/LegionPixel.ttf" }
   property string knightName: "Knight"
   property bool animate: false
@@ -9,7 +10,7 @@ Item {
   clip: true
   Image {
     anchors.fill: parent
-    source: "../assets/keep.png"
+    source: "../assets/keep" + standard.ink.suffix + ".png"
     smooth: false
   }
   Image {
@@ -17,7 +18,7 @@ Item {
     y: 10 + (breath.low ? 2 : 0)
     width: 66
     height: 66
-    source: "../assets/knight.png"
+    source: "../assets/knight" + standard.ink.suffix + ".png"
     smooth: false
     Timer {
       id: breath
@@ -31,8 +32,8 @@ Item {
   Rectangle {
     x: 84; y: 16
     width: 72; height: 22
-    color: "#962539"
-    border.color: "#df9f50"
+    color: standard.ink.hot
+    border.color: standard.ink.accent
     Text {
       anchors.centerIn: parent
       text: "SPQR"
@@ -40,7 +41,7 @@ Item {
       font.family: pixel.name
       font.pixelSize: 20
       font.letterSpacing: 2
-      color: "#ffe197"
+      color: standard.ink.text
     }
   }
   Text {
@@ -50,9 +51,9 @@ Item {
     textFormat: Text.PlainText
     font.family: pixel.name
     font.pixelSize: text.length > 10 ? 20 : 30
-    color: "#fff1cb"
+    color: standard.ink.text
     elide: Text.ElideRight
     maximumLineCount: 1
   }
-  Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: "#cf9148" }
+  Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 2; color: standard.ink.edge }
 }

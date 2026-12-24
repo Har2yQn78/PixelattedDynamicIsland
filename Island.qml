@@ -64,7 +64,7 @@ Item {
   }
   VolumeWheel { id: volume }
   function wheel(event) { volume.feed(event) }
-  AudioLevel { id: sound; active: music.playing && !app.hidden && !app.config.reduceMotion && (!board.expanded || board.page === "Music") }
+  AudioLevel { id: sound; active: music.playing && !app.hidden && !board.minimal && !app.config.reduceMotion && (!board.expanded || board.page === "Music") }
   TimerService { id: watch; onFinished: app.announce("Time is up") }
   RecordingService { id: rec }
   ShelfService { id: files }
@@ -83,7 +83,8 @@ Item {
   })
   IpcHandler {
     target: "pixelisland"
-    function toggle(): void { board.expanded = !board.expanded }
+    function toggle(): void { app.hidden = false; if (board.expanded) board.expanded = false; else board.open(app.current) }
+    function toggleMinimal(): void { app.hidden = false; board.minimize() }
     function open(page: string): void { app.hidden = false; board.open(page) }
     function hide(): void { app.hidden = true }
     function show(): void { app.hidden = false }
@@ -100,10 +101,10 @@ Item {
       return displays.find(s => s.name === preferred) || displays[0] || null
     }
     anchors {
-      top: app.edge.startsWith("top")
-      bottom: app.edge.startsWith("bottom")
-      left: app.edge.endsWith("left")
-      right: app.edge.endsWith("right")
+      top: app.edge === "top"
+      bottom: app.edge === "bottom"
+      left: app.edge === "left"
+      right: app.edge === "right"
     }
     margins { left: app.gap; top: app.gap; bottom: app.gap; right: app.gap }
     exclusionMode: ExclusionMode.Ignore
@@ -112,7 +113,7 @@ Item {
     WlrLayershell.keyboardFocus: board.expanded ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
     implicitWidth: board.implicitWidth
     implicitHeight: board.implicitHeight
-    color: "#17131f"
+    color: board.ink.base
     Board {
       id: board
       anchors.fill: parent
