@@ -1,0 +1,8 @@
+singleton ArtCache 1.0 ArtCache.qml
+AgentBridge 1.0 AgentBridge.qml
+AudioLevel 1.0 AudioLevel.qml
+MusicService 1.0 MusicService.qml
+RecordingService 1.0 RecordingService.qml
+ShelfService 1.0 ShelfService.qml
+TimerService 1.0 TimerService.qml
+VolumeWheel 1.0 VolumeWheel.qml

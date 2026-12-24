@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.har2yqn78.pixel-island",
+  "name": "Pixel Island",
+  "version": "0.2.0",
+  "author": "Pixel Island contributors",
+  "license": "MIT",
+  "description": "A medieval pixel-art island for Omarchy with a knight, music, timers, file shelf and agent controls.",
+  "kinds": [
+    "service"
+  ],
+  "entryPoints": {
+    "service": "Island.qml"
+  },
+  "icon": "assets/icon.svg",
+  "preview": "preview.png",
+  "homepage": "https://github.com/Har2yQn78/PixelattedDynamicIsland"
+}

@@ -1,0 +1,257 @@
+#!/usr/bin/env python3
+"""Connect coding agents to the Pixel Island, or disconnect them.
+
+  pixel-island-agent-setup [agent…]            install (default: claude)
+  pixel-island-agent-setup --remove [agent…]   remove only the island's parts
+  pixel-island-agent-setup --status            JSON: which agents are connected
+
+  agents: claude, codex, antigravity, opencode, or "all"
+  (`--remove gemini` still cleans up hooks from older versions)
+
+Every config file is backed up before it is changed, and only entries that
+point at this plugin are ever added or removed.
+"""
+
+import glob
+import json
+import os
+import shlex
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+HOOK = os.path.join(HERE, "pixel-island-hook")
+OPENCODE_PLUGIN = os.path.join(HERE, "..", "agents", "opencode", "pixel-island.js")
+HOME = os.path.expanduser("~")
+XDG_CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.join(HOME, ".config")
+
+AGENTS = ["claude", "codex", "antigravity", "opencode"]
+
+
+def claude_file():
+    return os.path.join(os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude"), "settings.json")
+
+
+def codex_file():
+    return os.path.join(os.environ.get("CODEX_HOME") or os.path.join(HOME, ".codex"), "hooks.json")
+
+
+def gemini_file():
+    return os.path.join(HOME, ".gemini", "settings.json")
+
+
+def antigravity_file():
+    # User-global hooks, shared by the Antigravity CLI, IDE and app.
+    return os.path.join(HOME, ".gemini", "config", "hooks.json")
+
+
+def opencode_file():
+    return os.path.join(XDG_CONFIG, "opencode", "plugins", "pixel-island.js")
+
+
+def hook_command(agent):
+    # Quoted: a plugin path with spaces would otherwise break every hook.
+    return f"{shlex.quote(HOOK)} --agent {agent}" if agent != "claude" else shlex.quote(HOOK)
+
+
+# event -> async?  (PermissionRequest blocks until you answer)
+CLAUDE_EVENTS = {"SessionStart": True, "SessionEnd": True, "UserPromptSubmit": True, "PreToolUse": True,
+                 "PostToolUse": True, "PostToolUseFailure": True, "PermissionDenied": True,
+                 "Notification": True, "Elicitation": True, "Stop": True, "StopFailure": True,
+                 "PreCompact": True, "PostCompact": True, "PermissionRequest": False}
+CODEX_EVENTS = {"SessionStart": True, "SessionEnd": True, "UserPromptSubmit": True, "PreToolUse": True,
+                "PostToolUse": True, "Stop": True, "PreCompact": True, "PostCompact": True,
+                "Interrupt": True, "PermissionRequest": False}
+# Antigravity: tool events take matcher groups, the others a flat list. Its
+# payload has no event name, so the event is passed as an argument.
+ANTIGRAVITY_TOOL_EVENTS = ["PreToolUse", "PostToolUse"]
+ANTIGRAVITY_EVENTS = ["PreInvocation", "Stop"]
+TOOL_EVENTS = {"PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionDenied", "PermissionRequest"}
+
+
+def load(path):
+    if not os.path.exists(path):
+        return {}
+    with open(path) as f:
+        text = f.read().strip()
+    return json.loads(text) if text else {}
+
+
+def prune_backups(path, keep=3):
+    """Keep only the newest few of this file's backups."""
+    old = sorted(glob.glob(glob.escape(path) + ".bak.pixel-island.*"))
+    for b in old[:-keep]:
+        try:
+            os.remove(b)
+        except OSError:
+            pass
+
+
+def save(path, data):
+    # A symlinked config (dotfile managers) stays a symlink: write its target.
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    mode = 0o600
+    if os.path.exists(path):
+        mode = os.stat(path).st_mode & 0o777
+        shutil.copy2(path, f"{path}.bak.pixel-island.{int(time.time())}")
+        prune_backups(path)
+    # A fresh, exclusively created temp file next to the target (never a
+    # predictable name that could be a planted symlink).
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".pixel-island-")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+        raise
+
+
+def is_ours(entry):
+    if not isinstance(entry, dict):
+        return False
+    if "pixel-island-hook" in str(entry.get("command", "")):
+        return True
+    return any("pixel-island-hook" in str(h.get("command", "")) for h in entry.get("hooks", []) if isinstance(h, dict))
+
+
+def strip(settings):
+    hooks = settings.get("hooks") or {}
+    for event in list(hooks):
+        if not isinstance(hooks[event], list):
+            continue
+        hooks[event] = [e for e in hooks[event] if not is_ours(e)]
+        if not hooks[event]:
+            del hooks[event]
+    if hooks:
+        settings["hooks"] = hooks
+    else:
+        settings.pop("hooks", None)
+
+
+def has_ours(settings):
+    return any(is_ours(e) for entries in (settings.get("hooks") or {}).values()
+               if isinstance(entries, list) for e in entries)
+
+
+def install_hooks(path, agent, events, seconds=True, matcher="*"):
+    settings = load(path)
+    strip(settings)
+    hooks = settings.setdefault("hooks", {})
+    for event, is_async in events.items():
+        handler = {"type": "command", "command": hook_command(agent)}
+        if is_async is None:          # Gemini: synchronous, timeout in ms
+            handler["timeout"] = 5000
+        elif is_async:
+            handler.update({"async": True, "timeout": 5})
+        else:
+            # A day: the hook waits for your answer while the agent's own
+            # prompt stays live in the terminal.
+            handler["timeout"] = 86400
+        entry = {"hooks": [handler]}
+        if matcher and event in TOOL_EVENTS:
+            entry["matcher"] = matcher
+        hooks.setdefault(event, []).append(entry)
+    save(path, settings)
+
+
+def remove_hooks(path):
+    if not os.path.exists(path):
+        return
+    settings = load(path)
+    if not has_ours(settings):
+        return
+    strip(settings)
+    save(path, settings)
+
+
+def install_antigravity(path):
+    settings = load(path)
+    strip(settings)
+    hooks = settings.setdefault("hooks", {})
+    for event in ANTIGRAVITY_TOOL_EVENTS:
+        hooks.setdefault(event, []).append({"matcher": ".*", "hooks": [
+            {"type": "command", "command": f"{shlex.quote(HOOK)} --agent antigravity {event}", "timeout": 10}]})
+    for event in ANTIGRAVITY_EVENTS:
+        hooks.setdefault(event, []).append(
+            {"type": "command", "command": f"{shlex.quote(HOOK)} --agent antigravity {event}", "timeout": 10})
+    save(path, settings)
+
+
+def install(agent):
+    if agent == "claude":
+        install_hooks(claude_file(), agent, CLAUDE_EVENTS)
+        return claude_file()
+    if agent == "codex":
+        install_hooks(codex_file(), agent, CODEX_EVENTS, matcher=None)
+        return codex_file()
+    if agent == "antigravity":
+        install_antigravity(antigravity_file())
+        return antigravity_file()
+    if agent == "opencode":
+        target = opencode_file()
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.lexists(target):
+            if not os.path.islink(target):
+                # Someone's own file of that name: keep it.
+                os.replace(target, f"{target}.bak.pixel-island.{int(time.time())}")
+            else:
+                os.remove(target)
+        os.symlink(os.path.realpath(OPENCODE_PLUGIN), target)
+        return target
+    raise SystemExit(f"Unknown agent: {agent} (choose from {', '.join(AGENTS)})")
+
+
+def remove(agent):
+    if agent == "claude":
+        remove_hooks(claude_file())
+    elif agent == "codex":
+        remove_hooks(codex_file())
+    elif agent == "gemini":
+        remove_hooks(gemini_file())
+    elif agent == "antigravity":
+        remove_hooks(antigravity_file())
+    elif agent == "opencode":
+        target = opencode_file()
+        if os.path.islink(target) and "pixel-island" in os.readlink(target):
+            os.remove(target)
+
+
+def status():
+    def hooked(path):
+        try:
+            return has_ours(load(path))
+        except (OSError, ValueError):
+            return False
+    return {
+        "claude": hooked(claude_file()),
+        "codex": hooked(codex_file()),
+        "antigravity": hooked(antigravity_file()),
+        "opencode": os.path.lexists(opencode_file()),
+    }
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    if "--status" in sys.argv:
+        print(json.dumps(status()))
+        return
+    agents = AGENTS if "all" in args else (args or ["claude"])
+    if "--remove" in sys.argv and "all" in args:
+        agents = agents + ["gemini"]
+    for agent in agents:
+        if "--remove" in sys.argv:
+            remove(agent)
+            print(f"Disconnected {agent} from the Pixel Island")
+        else:
+            print(f"Connected {agent} to the Pixel Island ({install(agent)})")
+
+
+if __name__ == "__main__":
+    main()
