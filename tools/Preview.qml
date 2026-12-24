@@ -5,14 +5,13 @@ Window {
   visible: true
   width: 1032; height: 436
   property var config: ({knightName:"Ser Harry",reduceMotion:true,theme:"frost"})
-  property string edge: "top"
   property int gap: 0
   property string current: "Music"
   property string alert: ""
   property int loopA: -1
   property int loopB: -1
   property var monitors: ["eDP-1","HDMI-A-1"]
-  function save(key,val) { if (key === "edge") edge = val; config = Object.assign({},config,{[key]:val}) }
+  function save(key,val) { config = Object.assign({},config,{[key]:val}) }
   QtObject {
     id: mock
     property bool playing: true
@@ -34,10 +33,8 @@ Window {
     property var choices: [1,2]
     property var items: []
     property int count: 0
-    property var currentRequest: null
     property var sessionList: []
     property var focusSession: null
-    property bool inputLocked: false
     function canMessage(s) { return false }
   }
   component Sample: Board {
@@ -59,8 +56,8 @@ Window {
         const name = step === 0 ? "preview.png" : "settings.png"
         demo.contentItem.grabToImage(function(r){r.saveToFile(name)})
       } else if (step === 1) { left.open("Settings"); right.open("Agents"); demo.save("minimal",true) }
-      else if (step === 3) { left.open("Watch"); right.open("Shelf"); demo.edge = "right" }
-      else if (step === 4) { if (!compact.minimal || compact.width !== 8) throw Error("side handle"); mock.ringing = true }
+      else if (step === 3) { left.open("Watch"); right.open("Shelf") }
+      else if (step === 4) { if (!compact.minimal || compact.height !== 8) throw Error("top handle"); mock.ringing = true }
       else if (step === 5) { if (compact.minimal) throw Error("alarm"); mock.ringing = false; compact.minimize() }
       else if (step === 6) { if (compact.minimal) throw Error("restore"); Qt.quit() }
       step++

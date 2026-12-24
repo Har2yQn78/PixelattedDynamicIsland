@@ -7,10 +7,7 @@
 Registered as a lifecycle hook by bin/pixel-island-agent-setup. Claude Code
 and Codex share one hook protocol; Antigravity CLI's events (its payload has
 no event name, so the event is the last argument) are mapped onto it.
-Ordinary events are one JSON line on the island's unix socket. A
-PermissionRequest (Claude Code, Codex) blocks on the socket until the island
-answers; the agent races this hook against its own terminal prompt, so
-answering in either place wins and the other side is cancelled.
+Permission events only pause message delivery. Decisions remain in the agent.
 
 When the island is not running the hook prints nothing and exits 0, so the
 agent behaves exactly as if the hook did not exist.
@@ -271,9 +268,7 @@ def build_message(agent, data):
     if data.get("transcript_path"):
         msg["transcript"] = data.get("transcript_path")
     if event == "PermissionRequest":
-        suggestions = data.get("permission_suggestions")
-        # Codex has no "always" answer for hooks yet.
-        msg["canAlways"] = agent == "claude" and isinstance(suggestions, list) and len(suggestions) > 0
+        msg = {k: msg[k] for k in ("agent", "event", "session", "entry", "tool") if k in msg}
     return msg
 
 
@@ -294,8 +289,7 @@ def antigravity_main():
     """Antigravity CLI. A failing or slow PreToolUse hook *blocks* the tool
     call there, and any printed decision overrides agy's own prompt (even "{}"
     denies), so this path never fails, never waits on the user and prints
-    nothing: it only reports. Permission answers reach agy's own prompt as a
-    key press (bin/pixel-island-send --key)."""
+    nothing: it only reports."""
     try:
         event = sys.argv[-1] if len(sys.argv) > 3 else ""
         data = json.load(sys.stdin)
@@ -329,20 +323,9 @@ def main():
     except (json.JSONDecodeError, ValueError):
         return 0
 
-    def done():
-        return 0
-
     if not os.path.exists(SOCK):
-        return done()
-
+        return 0
     msg = build_message(agent, data)
-    try:
-        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        sock.settimeout(0.5)
-        sock.connect(SOCK)
-    except OSError:
-        return done()
-
     # Claude asking you something (AskUserQuestion) reaches hooks as a
     # permission request, but it is a question to answer in the terminal,
     # not something to allow or deny: report it and step aside.
@@ -353,50 +336,7 @@ def main():
         msg["event"] = "Question"
         msg["message"] = short(first.get("question") or ti.get("question") or "", 240)
 
-    if msg["event"] != "PermissionRequest":
-        # Wait for the island's "ok" so the line is read before we hang up;
-        # closing straight after sending can drop it on the island side.
-        try:
-            sock.sendall((json.dumps(msg) + "\n").encode())
-            sock.settimeout(1.0)
-            sock.recv(16)
-        except OSError:
-            pass
-        finally:
-            sock.close()
-        return done()
-
-    # Blocking request: wait for the island's verdict line.
-    msg["request"] = f"{agent}-{os.getpid()}-{msg['session'][:8]}"
-    try:
-        sock.sendall((json.dumps(msg) + "\n").encode())
-        sock.settimeout(None)
-        buf = b""
-        while b"\n" not in buf:
-            chunk = sock.recv(4096)
-            if not chunk:
-                return 0  # island went away: fall back to the terminal prompt
-            buf += chunk
-        reply = json.loads(buf.split(b"\n", 1)[0].decode() or "{}")
-    except (OSError, ValueError):
-        return 0
-    finally:
-        sock.close()
-
-    verdict = reply.get("behavior")
-    if verdict in ("allow", "always"):
-        decision = {"behavior": "allow"}
-        if verdict == "always" and agent == "claude" and isinstance(data.get("permission_suggestions"), list):
-            decision["updatedPermissions"] = data["permission_suggestions"]
-    elif verdict == "deny":
-        decision = {"behavior": "deny"}
-        # Codex rejects extra fields on PermissionRequest decisions.
-        if agent == "claude":
-            decision["message"] = reply.get("message") or "The user denied this from the Pixel Island."
-    else:
-        return 0  # "pass": let the terminal prompt decide
-
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}}))
+    send_line(msg)
     return 0
 
 

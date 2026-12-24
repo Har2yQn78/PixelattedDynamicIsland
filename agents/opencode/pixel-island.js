@@ -1,10 +1,7 @@
 // OpenCode -> Pixel Island bridge.
 //
 // Installed by `pixel-island-agent-setup opencode` as a symlink in
-// ~/.config/opencode/plugins/. Reports session activity to the island over
-// its unix socket and forwards permission requests: the island's answer is
-// sent back through OpenCode's API while OpenCode's own prompt stays live, so
-// answering in either place works. Without a running island it does nothing.
+// ~/.config/opencode/plugins/. Only OpenCode handles permission decisions.
 
 import fs from "node:fs"
 import net from "node:net"
@@ -13,7 +10,7 @@ import path from "node:path"
 const runtime = process.env.XDG_RUNTIME_DIR || `/run/user/${process.getuid?.() ?? 1000}`
 const SOCK = path.join(runtime, "pixel-island", "agents.sock")
 
-function send(msg, { waitForReply = false } = {}) {
+function send(msg) {
   return new Promise((resolve) => {
     let buf = ""
     let settled = false
@@ -33,10 +30,9 @@ function send(msg, { waitForReply = false } = {}) {
       const nl = buf.indexOf("\n")
       if (nl === -1) return
       const line = buf.slice(0, nl)
-      if (!waitForReply) return finish(line)
-      try { finish(JSON.parse(line)) } catch { finish(null) }
+      finish(line)
     })
-    if (!waitForReply) setTimeout(() => finish(null), 1000)
+    setTimeout(() => finish(null), 1000)
   })
 }
 
@@ -70,7 +66,7 @@ function describe(tool, args = {}) {
   return [cap(first, 160), cap(JSON.stringify(args), 400)]
 }
 
-export const DynamicIsland = async ({ client, directory }) => {
+export const DynamicIsland = async ({ directory }) => {
   const cwd = directory || process.cwd()
   const pids = ancestors()
   const children = new Set()   // subagent sessions: parts of their parent, not rows of their own
@@ -83,32 +79,6 @@ export const DynamicIsland = async ({ client, directory }) => {
     ts: Math.round(performance.timeOrigin * 1000 + performance.now() * 1000),
   })
   const busy = new Set()
-
-  async function respond(sessionID, permissionID, behavior) {
-    const response = behavior === "always" ? "always" : behavior === "deny" ? "reject" : "once"
-    const opts = { path: { id: sessionID, permissionID }, body: { response } }
-    if (typeof client.postSessionIdPermissionsPermissionId === "function") return client.postSessionIdPermissionsPermissionId(opts)
-    if (client.permission?.respond) return client.permission.respond({ sessionID, permissionID, response })
-    if (client.permission?.reply) return client.permission.reply({ requestID: permissionID, reply: response })
-  }
-
-  async function onPermission(p) {
-    const sessionID = p.sessionID
-    const permissionID = p.id
-    if (!sessionID || !permissionID) return
-    const [title, detail] = describe(p.type || p.permission || "", p.metadata || {})
-    const reply = await send({
-      ...base(), event: "PermissionRequest", session: sessionID,
-      request: `opencode-${permissionID}`, tool: p.type || p.permission || "permission",
-      title: cap(p.title || title, 160), detail, canAlways: true,
-    }, { waitForReply: true })
-    // "pass" means it was answered in OpenCode itself: nothing to send.
-    if (!reply || !["allow", "always", "deny"].includes(reply.behavior)) return
-    try { await respond(sessionID, permissionID, reply.behavior) } catch {
-      // The island already showed "allowed": say it did not get through.
-      send({ ...base(), event: "Question", session: sessionID, message: "Could not send the answer: answer in OpenCode" })
-    }
-  }
 
   return {
     event: async ({ event }) => {
@@ -147,7 +117,8 @@ export const DynamicIsland = async ({ client, directory }) => {
           break
         case "permission.updated":
         case "permission.asked":
-          onPermission(p)
+          if (p.sessionID && p.id) send({ ...base(), event: "PermissionNotice",
+            session: p.sessionID, request: `opencode-${p.id}` })
           break
         case "permission.replied":
           // Answered in OpenCode itself: close the island's request.

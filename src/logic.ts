@@ -1,6 +1,5 @@
 type Activity = 'Keep' | 'Music' | 'Agents' | 'Watch' | 'Shelf' | 'Settings'
 interface Signals {
-    approval: boolean
     alarm: boolean
     attention: boolean
     recording: boolean
@@ -11,7 +10,6 @@ interface Signals {
     paused: boolean
 }
 export function activity(s: Signals): Activity {
-    if (s.approval) return 'Agents'
     if (s.alarm) return 'Watch'
     if (s.attention) return 'Agents'
     if (s.recording) return 'Keep'
@@ -21,9 +19,8 @@ export function activity(s: Signals): Activity {
     if (s.timer) return 'Watch'
     return s.paused ? 'Music' : 'Keep'
 }
-export function placement(raw: string): string {
-    if (raw === 'bottom-left' || raw === 'bottom-right') return 'bottom'
-    return ['bottom','left','right'].includes(raw) ? raw : 'top'
+export function idleSeconds(raw: number): number {
+    return [30, 35, 40, 45].includes(raw) ? raw : 40
 }
 export function nameOf(raw: string): string {
     return String(raw || '').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,32) || 'Knight'
@@ -36,8 +33,8 @@ export function loopStart(position: number, a: number, b: number): number {
     return a >= 0 && b >= a + 1 && position >= b ? a : -1
 }
 
-export function minimal(enabled: boolean, expanded: boolean, permission: boolean, alarm: boolean): boolean {
-    return enabled && !expanded && !permission && !alarm
+export function minimal(enabled: boolean, expanded: boolean, alarm: boolean): boolean {
+    return enabled && !expanded && !alarm
 }
 export function theme(raw: string) {
     switch (raw) {

@@ -1,7 +1,6 @@
 // Generated from src/logic.ts
 .pragma library
 function activity(s         )           {
-    if (s.approval) return 'Agents'
     if (s.alarm) return 'Watch'
     if (s.attention) return 'Agents'
     if (s.recording) return 'Keep'
@@ -11,9 +10,8 @@ function activity(s         )           {
     if (s.timer) return 'Watch'
     return s.paused ? 'Music' : 'Keep'
 }
-function placement(raw        )         {
-    if (raw === 'bottom-left' || raw === 'bottom-right') return 'bottom'
-    return ['bottom','left','right'].includes(raw) ? raw : 'top'
+function idleSeconds(raw        )         {
+    return [30, 35, 40, 45].includes(raw) ? raw : 40
 }
 function nameOf(raw        )         {
     return String(raw || '').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,32) || 'Knight'
@@ -26,8 +24,8 @@ function loopStart(position        , a        , b        )         {
     return a >= 0 && b >= a + 1 && position >= b ? a : -1
 }
 
-function minimal(enabled         , expanded         , permission         , alarm         )          {
-    return enabled && !expanded && !permission && !alarm
+function minimal(enabled         , expanded         , alarm         )          {
+    return enabled && !expanded && !alarm
 }
 function theme(raw        ) {
     switch (raw) {

@@ -56,7 +56,7 @@ def hook_command(agent):
     return f"{shlex.quote(HOOK)} --agent {agent}" if agent != "claude" else shlex.quote(HOOK)
 
 
-# event -> async?  (PermissionRequest blocks until you answer)
+# event -> async?  (PermissionRequest only reports the terminal prompt)
 CLAUDE_EVENTS = {"SessionStart": True, "SessionEnd": True, "UserPromptSubmit": True, "PreToolUse": True,
                  "PostToolUse": True, "PostToolUseFailure": True, "PermissionDenied": True,
                  "Notification": True, "Elicitation": True, "Stop": True, "StopFailure": True,

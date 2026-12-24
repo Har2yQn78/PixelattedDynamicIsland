@@ -15,7 +15,6 @@ Item {
   property var config: ({})
   property bool hidden: false
   property string alert: ""
-  readonly property string edge: Logic.placement(config.edge || "top")
   readonly property int gap: Math.max(0, Math.min(120, Number(config.gap) || 0))
   readonly property var monitors: Quickshell.screens.map(s => s.name)
   readonly property string dir: decodeURIComponent(String(Qt.resolvedUrl(".")).slice(7)).replace(/\/$/, "")
@@ -71,13 +70,12 @@ Item {
   AgentBridge {
     id: agents
     pluginDir: app.dir
-    onPermissionArrived: request => { if (!board.expanded && app.config.autoOpen !== false) board.open("Agents") }
     onSessionFinished: session => app.announce(session.agent + " finished · " + session.project)
     onSessionFailed: session => app.announce(session.agent + " stopped · " + session.project)
     onMessageSent: (sessionId, ok) => app.announce(ok ? "Message sent" : "Check the terminal")
   }
   readonly property string current: Logic.activity({
-    approval: !!agents.currentRequest, alarm: watch.ringing, attention: agents.attentionSessions.length > 0,
+    alarm: watch.ringing, attention: agents.attentionSessions.length > 0,
     recording: rec.active, track: peek.running && music.playing, busy: agents.busy,
     playing: music.playing, timer: watch.active, paused: pauseGrace.running && music.available
   })
@@ -89,7 +87,6 @@ Item {
     function hide(): void { app.hidden = true }
     function show(): void { app.hidden = false }
     function timer(seconds: int): void { watch.startCountdown(seconds) }
-    function dock(edge: string): void { app.save("edge",Logic.placement(edge)) }
     function shelfAdd(path: string): void { files.addUrls([path]) }
   }
   PanelWindow {
@@ -100,13 +97,8 @@ Item {
       let preferred = app.config.screen || (Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "")
       return displays.find(s => s.name === preferred) || displays[0] || null
     }
-    anchors {
-      top: app.edge === "top"
-      bottom: app.edge === "bottom"
-      left: app.edge === "left"
-      right: app.edge === "right"
-    }
-    margins { left: app.gap; top: app.gap; bottom: app.gap; right: app.gap }
+    anchors { top: true }
+    margins { top: app.gap }
     exclusionMode: ExclusionMode.Ignore
     WlrLayershell.namespace: "pixel-island"
     WlrLayershell.layer: WlrLayer.Overlay

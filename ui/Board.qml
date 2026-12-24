@@ -12,21 +12,39 @@ Rectangle {
   property var bars: []
   property bool peeking: false
   readonly property var ink: Logic.theme(host.config.theme)
-  readonly property bool minimal: Logic.minimal(host.config.minimal === true, expanded, !!request, clockwork.ringing)
+  // Auto-minimizing is transient. Only the explicit Minimal button sets a startup preference.
+  property bool idle: false
+  readonly property bool minimized: idle || host.config.minimal === true
+  readonly property bool minimal: Logic.minimal(minimized, expanded, clockwork.ringing)
+  readonly property int delaySeconds: Logic.idleSeconds(host.config.idleSeconds)
+  HoverHandler { id: pointerWatch }
+  Timer {
+    id: away
+    interval: root.delaySeconds * 1000
+    running: root.visible && !pointerWatch.hovered && !root.minimal && !clockwork.ringing
+    repeat: true
+    onTriggered: {
+      root.idle = true
+      root.expanded = false
+    }
+  }
+  function restore() {
+    idle = false
+    if (host.config.minimal) host.save("minimal", false)
+  }
   function minimize() {
-    host.save("minimal", host.config.minimal !== true)
+    if (minimized) restore()
+    else host.save("minimal", true)
     expanded = false
   }
   property bool expanded: false
   property string page: "Keep"
   property string selected: ""
-  readonly property var request: bridge.currentRequest
-  readonly property var session: request ? bridge.sessions[request.session] :
+  readonly property var session:
     bridge.sessionList.find(s => s.id === selected) || bridge.focusSession || bridge.sessionList[0] || null
   readonly property string knight: Logic.nameOf(host.config.knightName)
-  readonly property bool vertical: !expanded && (host.edge === "left" || host.edge === "right")
   readonly property bool listening: host.current === "Music"
-  readonly property string summary: request ? request.agent + " · Review " + request.tool :
+  readonly property string summary:
     clockwork.ringing ? "Time is up" : host.alert || (host.current === "Agents" ?
     (bridge.focusSession ? bridge.focusSession.agent + " · " + bridge.displayState(bridge.focusSession) : "Agents") :
     recording.active ? "REC · Screen" : listening ? player.title + (peeking && player.artist ? " / " + player.artist : "") :
@@ -44,10 +62,10 @@ Rectangle {
   onSessionChanged: if (message) message.value = ""
   Keys.onEscapePressed: expanded = false
   color: root.ink.base
-  border.color: request ? root.ink.warning : root.ink.edge
+  border.color: root.ink.edge
   border.width: minimal ? 0 : 2
-  implicitWidth: minimal ? (vertical ? 8 : 74) : expanded ? 484 : vertical ? 38 : peeking || host.alert ? 364 : summary === "SPQR" ? 166 : 292
-  implicitHeight: minimal ? (vertical ? 74 : 8) : expanded ? 318 : vertical ? 170 : 32
+  implicitWidth: minimal ? 74 : expanded ? 484 : peeking || host.alert ? 364 : summary === "SPQR" ? 166 : 292
+  implicitHeight: minimal ? 8 : expanded ? 318 : 32
   clip: true
   FontLoader { id: pixel; source: "../assets/LegionPixel.ttf" }
   component Line: Text {
@@ -117,8 +135,8 @@ Rectangle {
     anchors.fill: parent
     Rectangle {
       anchors.centerIn: parent
-      width: root.vertical ? (handle.containsMouse ? 4 : 2) : 64
-      height: root.vertical ? 64 : (handle.containsMouse ? 4 : 2)
+      width: 64
+      height: handle.containsMouse ? 4 : 2
       color: handle.containsMouse ? root.ink.text : root.ink.edge
     }
     MouseArea {
@@ -129,10 +147,10 @@ Rectangle {
       acceptedButtons: Qt.LeftButton | Qt.RightButton
       Accessible.name: "Restore Pixel Island"
       Accessible.role: Accessible.Button
-      Accessible.onPressAction: host.save("minimal",false)
+      Accessible.onPressAction: root.restore()
       onClicked: e => {
         if (e.button === Qt.RightButton) root.open("Settings")
-        else host.save("minimal",false)
+        else root.restore()
       }
     }
   }
@@ -140,16 +158,15 @@ Rectangle {
     visible: !root.expanded && !root.minimal
     anchors.fill: parent
     Image {
-      x: 8; y: root.vertical ? 10 : 5
+      x: 8; y: 5
       width: 22; height: 22; smooth: false
       source: root.listening && player.art ? player.art : "../assets/knight" + root.ink.suffix + ".png"
     }
     Item {
-      x: root.vertical ? 19 : 38; y: root.vertical ? 40 : 16
-      rotation: root.vertical ? 90 : 0
+      x: 38; y: 16
       Line {
         y: -11; height: 22
-        width: root.vertical ? 120 : root.width - 107
+        width: root.width - 107
         text: root.summary
         font.family: root.summary === "SPQR" ? pixel.name : "monospace"
         font.pixelSize: root.summary === "SPQR" ? 20 : 13
@@ -157,12 +174,11 @@ Rectangle {
       }
     }
     Line {
-      visible: !root.vertical && !(root.listening && root.bars.length)
+      visible: !(root.listening && root.bars.length)
       anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
       text: clockwork.active && root.host.current !== "Watch" ? clockwork.display : root.time
     }
-    Rectangle { visible: !!root.request; x: 2; y: 2; width: 4; height: parent.height - 4; color: root.ink.warning }
-    Meter { visible: !root.vertical && root.listening && root.bars.length > 0; x: root.width - 66; y: 16 }
+    Meter { visible: root.listening && root.bars.length > 0; x: root.width - 66; y: 16 }
     MouseArea {
       anchors.fill: parent
       acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
@@ -184,8 +200,8 @@ Rectangle {
         Key {
           required property string modelData
           width: 73
-          hot: root.page === modelData || (modelData === "Agents" && !!root.request)
-          title: modelData === "Agents" && root.request ? "Agents!" : modelData
+          hot: root.page === modelData
+          title: modelData
           onHit: root.open(modelData)
         }
       }
@@ -272,7 +288,7 @@ Rectangle {
           Key {
             width: 290
             title: root.session ? root.session.agent + " · " + root.session.project + "  >" : "No sessions · see setup in README"
-            enabled: !root.request && bridge.sessionList.length > 1
+            enabled: bridge.sessionList.length > 1
             onHit: root.selected = bridge.sessionList[(bridge.sessionList.indexOf(root.session)+1)%bridge.sessionList.length].id
           }
           Key { width: 72; title: "Scan"; onHit: bridge.scan() }
@@ -280,8 +296,7 @@ Rectangle {
         }
         Line {
           width: 460; color: root.ink.accent
-          text: root.request ? "Permission · " + request.tool + "   (" + bridge.pending.length + " pending)" :
-            root.session ? bridge.displayState(root.session) + "   " + (root.session.tool || "") : "Connect an agent with pixel-island-agent-setup"
+          text: root.session ? bridge.hasPending(root.session.id) ? "" : bridge.displayState(root.session) + "   " + (root.session.tool || "") : "Connect an agent with pixel-island-agent-setup"
         }
         Flickable {
           id: scroll
@@ -293,20 +308,12 @@ Rectangle {
             textFormat: Text.PlainText
             width: 450; wrapMode: Text.Wrap
             font.family: "monospace"; font.pixelSize: 13; color: root.ink.text
-            text: root.request ? [request.cwd,request.title,request.detail].filter(Boolean).join("\n") :
-              root.session ? [root.session.title,root.session.detail,root.session.message].filter(Boolean).join("\n") : "Scan finds existing sessions. Hooks enable live updates and supported permission requests."
+            text: root.session ? bridge.hasPending(root.session.id) ? "" : [root.session.title,root.session.detail,root.session.message].filter(Boolean).join("\n") : "Scan finds existing sessions. Hooks enable live session updates."
             onTextChanged: scroll.contentY = 0
           }
         }
         Row {
-          visible: !!root.request
           spacing: 8
-          enabled: !bridge.inputLocked
-          Key { width: 226; title: "Deny"; onHit: { if (root.request) bridge.respond(request.id,"deny") } }
-          Key { width: 226; title: "Allow once"; hot: true; onHit: { if (root.request) bridge.respond(request.id,"allow") } }
-        }
-        Row {
-          visible: !root.request; spacing: 8
           Entry {
             id: message
             width: 360; limit: 1024
@@ -369,12 +376,18 @@ Rectangle {
           }
           Key { width: 102; hot: true; title: "Save"; onHit: nickname.submit() }
         }
-        Line { text: "Dock position"; color: root.ink.accent }
-        Grid {
-          columns: 4; spacing: 4
+        Line { text: "Minimize after pointer leaves"; color: root.ink.accent }
+        Row {
+          spacing: 4
           Repeater {
-            model: ["top","bottom","left","right"]
-            Key { required property string modelData; width: 112; height: 28; title: modelData; hot: host.edge === modelData; onHit: host.save("edge",modelData) }
+            model: [30,35,40,45]
+            Key {
+              required property int modelData
+              width: 112; height: 28
+              title: modelData + " sec"
+              hot: root.delaySeconds === modelData
+              onHit: host.save("idleSeconds",modelData)
+            }
           }
         }
         Line { text: "Theme"; color: root.ink.accent }
@@ -416,13 +429,12 @@ Rectangle {
     Line {
       y: 268; height: 26; width: 266
       color: root.ink.accent
-      text: root.request ? "Review · " + request.agent + "  /  " + request.project :
-        host.alert || (host.loopA >= 0 ? "Loop  " + Logic.duration(host.loopA) + " — " + (host.loopB >= 0 ? Logic.duration(host.loopB) : "...") :
+      text: host.alert || (host.loopA >= 0 ? "Loop  " + Logic.duration(host.loopA) + " — " + (host.loopB >= 0 ? Logic.duration(host.loopB) : "...") :
         root.knight + "    /    " + (clockwork.active ? clockwork.display : root.time))
     }
     Key {
       x: 278; y: 266; width: 98; height: 30
-      title: host.config.minimal ? "Restore" : "Minimal"
+      title: root.minimized ? "Restore" : "Minimal"
       onHit: root.minimize()
     }
     Key { x: 382; y: 266; width: 78; height: 30; title: "Close"; onHit: root.expanded = false }

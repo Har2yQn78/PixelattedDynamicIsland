@@ -2,93 +2,9 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// Live model of every coding-agent session on the machine (Claude Code,
-// Codex, Antigravity CLI via bin/pixel-island-hook; OpenCode via its
-// plugin), fed over a unix socket. Permission requests keep their connection
-// open; answering writes the verdict back down that same connection.
-// Antigravity has no permission event and ignores a hook's "allow": the
-// island notices its prompt (see "Antigravity prompts" below) and answers it
-// with a key press in agy's own terminal.
-//
-// ════════════════════════════════════════════════════════════════ STATES
-//
-//   ready        session open, no turn running (fresh start, /clear, resume,
-//                after a manual /compact). Shown as "Idle".
-//   thinking     a turn is running and the model is working
-//   tool         a turn is running a tool (s.tool says which)
-//   compacting   the context is being compacted
-//   waiting      (derived) a permission request is open on the island
-//   notice       the agent asked for permission in its own terminal and
-//                cannot hand it to the island
-//   input        the agent is waiting for you: a question, an MCP
-//                elicitation, or "waiting for your input" after a while
-//   done         the turn finished normally
-//   interrupted  you stopped the turn (Esc, or rejected a permission in
-//                the terminal)
-//   error        the turn ended on an API error
-//   quiet        a turn looked busy but showed no sign of life for
-//                quietAfterMs: probably stopped in a way no agent reports
-//
-//   Busy (spinner, live activity): thinking, tool, compacting, waiting, notice
-//   Needs you (live activity, pulsing dot): waiting, notice, input
-//
-// ══════════════════════════════════════════════════════════════ TRIGGERS
-//
-//   event                 sent by                 effect
-//   ──────────────────────────────────────────────────────────────────────
-//   SessionStart          Claude, Codex,          new session → ready.
-//                         OpenCode                source "compact": stays as the
-//                                                 compaction left it (see below)
-//   UserPromptSubmit      all                     → thinking; starts the turn clock
-//   PreToolUse            all                     → tool (s.tool, title, detail)
-//   PostToolUse           all                     tool | notice | input → thinking
-//   PostToolUseFailure    Claude                  is_interrupt → interrupted,
-//                                                 else → thinking (tool failed)
-//   PermissionRequest     Claude, Codex,          opens an island request
-//                         OpenCode                (→ waiting). Answered here, or
-//                                                 the connection closes when you
-//                                                 answer in the terminal
-//   PermissionResolved    OpenCode                closes the island request
-//   PermissionDenied      Claude (auto mode)      → thinking (Claude carries on)
-//   (agy prompt)          Antigravity             PreToolUse of a gated tool, no
-//                                                 PostToolUse and no child process
-//                                                 after ~1 s → key-press request
-//                                                 (→ waiting)
-//   Question              Claude                  → input with the question text
-//                         (AskUserQuestion)
-//   Notification          Claude                  idle_prompt / elicitation_dialog
-//                                                 → input + banner; others ignored
-//   Elicitation           Claude                  → input + banner
-//   PreCompact            Claude, Codex           → compacting (remembers trigger)
-//   PostCompact           Claude, Codex           manual → ready, auto → thinking
-//   Stop                  all                     → done + "finished" banner
-//   StopFailure           Claude                  → error + banner
-//   Interrupt             Codex, Antigravity      → interrupted
-//   SessionEnd            all                     session removed
-//
-//   Signals the agents never send, and how they are recovered:
-//
-//   Permission allowed in     Claude Code leaves the hook running. The request
-//   the terminal              is settled by the next event that proves it was
-//                             answered (PostToolUse/Failure of that tool, Stop,
-//                             StopFailure, a new prompt) and the hook is told
-//                             to step aside ("pass")
-//   Esc while Claude writes   no event; Claude appends "[Request interrupted by
-//                             user]" to the transcript → transcript watch
-//                             → interrupted
-//   Permission rejected in    the hook's connection closes and the transcript
-//   the terminal              gets "[Request interrupted by user for tool use]"
-//                             → interrupted (allowed: PostToolUse follows)
-//   Esc before any output     nothing at all; after quietAfterMs without an
-//                             event or transcript write → quiet
-//   Terminal closed / crash   the agent process is gone → session removed
-//
-//   Ordering: hooks run as separate processes, so events can arrive out of
-//   order. Each carries a microsecond timestamp; an older turn event never
-//   rewinds a newer one (s.lastTs).
-//
-//   Headless runs (`claude -p`, SDK scripts) are ignored except for their
-//   permission requests, which something is actually waiting on.
+// Agent activity arrives over the local Unix socket. Permission decisions
+// stay in the agent. Track outstanding prompts only to prevent typing into
+// a terminal menu and to keep that session out of compact activity selection.
 Item {
   id: bridge
 
@@ -132,43 +48,24 @@ Item {
   property var sessions: ({})
   property var sessionList: []
   property var pending: []          // oldest first
-  property var sockets: ({})        // request id -> Socket
   readonly property var usage: usageOf(usageFor)
 
   readonly property bool listening: server.active
-  readonly property var currentRequest: pending.length > 0 ? pending[0] : null
-  // A request that takes the front of the queue is locked for a moment: a
-  // double click or a held Enter answering the previous one must not approve
-  // the next, unseen.
-  readonly property string currentRequestId: currentRequest ? currentRequest.id : ""
-  property bool inputLocked: false
-  onCurrentRequestIdChanged: {
-    inputLocked = currentRequestId !== ""
-    if (inputLocked) unlockTimer.restart()
-  }
-  Timer { id: unlockTimer; interval: 600; onTriggered: bridge.inputLocked = false }
-  readonly property var busySessions: sessionList.filter(s => isBusy(s))
-  readonly property var attentionSessions: sessionList.filter(s => needsYou(s))
-  readonly property bool busy: busySessions.length > 0 || pending.length > 0
-  // The agent is a live activity while something runs or something needs you.
+  readonly property var busySessions: sessionList.filter(s => isBusy(s) && !hasPending(s.id))
+  readonly property var attentionSessions: sessionList.filter(s => needsYou(s) && !hasPending(s.id))
+  readonly property bool busy: busySessions.length > 0
   readonly property bool live: busy || attentionSessions.length > 0
-  // The session the compact island narrates: an open request first, then
-  // whoever needs you, then the most recently active busy session, then the
-  // most recent session at all.
   readonly property var focusSession: {
-    if (currentRequest) return sessions[currentRequest.session] || null
     if (attentionSessions.length > 0) return attentionSessions[0]
     if (busySessions.length > 0) return busySessions[0]
     return sessionList.length > 0 ? sessionList[0] : null
   }
 
-  signal permissionArrived(var request)
-  signal permissionResolved(string requestId, string how)
   signal sessionFinished(var session)
   signal sessionFailed(var session)
   signal sessionNeedsInput(var session, string message)
 
-  readonly property var busyStates: ["thinking", "tool", "compacting", "notice"]
+  readonly property var busyStates: ["thinking", "tool", "compacting"]
 
   function isBusy(s) {
     void revision
@@ -177,7 +74,7 @@ Item {
 
   function needsYou(s) {
     void revision
-    return !!s && (s.state === "input" || s.state === "notice" || hasPending(s.id))
+    return !!s && s.state === "input"
   }
 
   function hasPending(sessionId) {
@@ -185,27 +82,9 @@ Item {
     return false
   }
 
-  // How each state looks, for every view: label key (I18n), whether the
-  // spinner runs, the end-of-turn icon, and its tone.
-  readonly property var stateLook: ({
-    ready:       { label: "Boşta",                     spin: false, icon: "",      tone: "dim" },
-    thinking:    { label: "Düşünüyor…",                spin: true,  icon: "",      tone: "agent" },
-    tool:        { label: "",                          spin: true,  icon: "",      tone: "agent" },
-    compacting:  { label: "Sıkıştırıyor…",             spin: true,  icon: "",      tone: "agent" },
-    waiting:     { label: "İzin gerekiyor",            spin: false, icon: "",      tone: "agent" },
-    input:       { label: "Seni bekliyor",             spin: false, icon: "",      tone: "agent" },
-    done:        { label: "Bitti",                     spin: false, icon: "check", tone: "green" },
-    interrupted: { label: "Durduruldu",                spin: false, icon: "x",     tone: "dim" },
-    error:       { label: "Hata",                      spin: false, icon: "x",     tone: "red" },
-    quiet:       { label: "Sessiz · durmuş olabilir",  spin: false, icon: "",      tone: "dim" }
-  })
-  function look(s) { return stateLook[displayState(s)] || stateLook.ready }
-
-  // What the views show. "notice" reads as waiting (answer in the terminal).
   function displayState(s) {
     void revision
-    if (!s) return "ready"
-    return hasPending(s.id) || s.state === "notice" ? "waiting" : s.state
+    return s && !hasPending(s.id) ? s.state : "ready"
   }
 
   // ---------------------------------------------------------------- socket
@@ -224,16 +103,11 @@ Item {
 
     handler: Socket {
       id: connection
-      property string requestId: ""
 
       parser: SplitParser {
         onRead: line => bridge.receive(line, connection)
       }
-      onConnectedChanged: {
-        // The hook went away without our answer: you answered in the
-        // terminal, or the agent gave up. See requestClosedElsewhere().
-        if (!connected && requestId !== "") bridge.requestClosedElsewhere(requestId)
-      }
+
     }
   }
 
@@ -241,7 +115,7 @@ Item {
 
   function now() { return Date.now() }
 
-  // Last events received, for `omarchy-shell serharry events` when
+  // Recent events help diagnose session state when
   // something looks wrong. Kept small and in memory only.
   property var eventLog: []
   function logEvent(msg, note) {
@@ -331,25 +205,24 @@ Item {
   function receive(line, socket) {
     var msg
     try { msg = JSON.parse(line) } catch (e) { msg = null }
-    // Acknowledge fire-and-forget events (and rubbish, so the hook does not
-    // wait out its timeout) so the hook hangs up only after we have the line.
-    // Permission requests are answered with the verdict later. Hanging up
-    // from here as well keeps Quickshell from logging PeerClosedError when
-    // the hook closes first.
-    var valid = msg && msg.agent && msg.event
-    if (!valid || msg.event !== "PermissionRequest") { socket.write("ok\n"); socket.flush(); socket.connected = false }
-    if (!valid) return
-
-    if (String(msg.entry || "").indexOf("sdk") === 0 && msg.event !== "PermissionRequest") {
-      logEvent(msg, "headless, ignored")
+    // Release legacy hooks immediately with no decision. Never hold a socket
+    // or route a request to the panel, including after a live update.
+    const ev = msg && msg.event
+    socket.write(ev === "PermissionRequest" ? '{"behavior":"pass"}\n' : 'ok\n')
+    socket.flush()
+    socket.connected = false
+    if (!ev || !msg.agent || String(msg.entry || "").startsWith("sdk")) return
+    if (ev === "PermissionRequest" || ev === "PermissionNotice" ||
+        (ev === "Notification" && msg.kind === "permission_prompt")) {
+      const id = msg.request || ("terminal-" + msg.session)
+      if (msg.session && !pending.some(r => r.id === id))
+        pending = pending.concat([{id: id, session: msg.session, tool: msg.tool || ""}])
       return
     }
-
-    var ev = msg.event
     settleAnswered(msg)
     if (ev === "PermissionResolved") {
       logEvent(msg)
-      dropRequest(msg.request, "elsewhere")
+      dropRequest(msg.request)
       return
     }
     if (ev === "SessionEnd") {
@@ -401,13 +274,13 @@ Item {
       if (!s.turnStartedAt) s.turnStartedAt = now()
       if (msg.agent === "antigravity") {
         // A new step means any earlier prompt of this session was answered.
-        pending.filter(r => r.session === s.id && r.step !== msg.step).forEach(r => dropRequest(r.id, "elsewhere"))
+        pending.filter(r => r.session === s.id && r.step !== msg.step).forEach(r => dropRequest(r.id))
         s.agyStep = msg.gated ? { step: msg.step, at: now(), quiet: 0 } : null
       }
       break
 
     case "PostToolUse":
-      if (s.state === "tool" || s.state === "notice" || s.state === "input") s.state = "thinking"
+      if (s.state === "tool" || s.state === "input") s.state = "thinking"
       s.agyStep = null
       break
 
@@ -424,15 +297,6 @@ Item {
     case "Interrupt":
       endTurn(s, "interrupted")
       break
-
-    case "PermissionNotice":
-      s.state = "notice"
-      s.tool = msg.tool || s.tool
-      s.title = msg.title || s.title
-      s.message = msg.message || ""
-      commit(s)
-      sessionNeedsInput(s, s.message)
-      return
 
     case "Question":
     case "Elicitation":
@@ -483,90 +347,14 @@ Item {
       sessionFailed(s)
       return
 
-    case "PermissionRequest": {
-      s.tool = msg.tool || s.tool
-      s.title = msg.title || ""
-      s.detail = msg.detail || ""
-      var request = {
-        id: msg.request || ("req-" + now()),
-        agent: s.agent,
-        session: s.id,
-        project: s.project,
-        cwd: s.cwd,
-        tool: msg.tool || "",
-        title: msg.title || "",
-        detail: msg.detail || "",
-        canAlways: msg.canAlways === true,
-        mode: msg.mode || "",
-        at: now()
-      }
-      if (pending.some(r => r.id === request.id)) {
-        // The same request again (an agent that reports it twice): keep the
-        // first, release this one.
-        socket.write(JSON.stringify({ behavior: "pass" }) + "\n")
-        socket.flush()
-        socket.connected = false
-        return
-      }
-      socket.requestId = request.id
-      var socks = {}
-      for (var k in sockets) socks[k] = sockets[k]
-      socks[request.id] = socket
-      sockets = socks
-      pending = pending.concat([request])
-      commit(s)
-      permissionArrived(request)
-      return
-    }
     }
     commit(s)
   }
 
-  // behavior: "allow" | "always" | "deny"
-  function respond(requestId, behavior, message) {
-    if (inputLocked) return false
-    var id = requestId || (currentRequest ? currentRequest.id : "")
-    var keyReq = pending.find(r => r.id === id && r.via === "keys")
-    if (keyReq) return answerWithKey(keyReq, behavior)
-    var socket = sockets[id]
-    if (!socket) return false
-    var reply = { behavior: behavior }
-    if (message) reply.message = message
-    socket.requestId = ""   // our own answer, not a disconnect
-    socket.write(JSON.stringify(reply) + "\n")
-    socket.flush()
-    socket.connected = false
-    var req = null
-    for (var i = 0; i < pending.length; i++) if (pending[i].id === id) req = pending[i]
-    if (req) logEvent({ event: "(answered " + behavior + " on island)", session: req.session, agent: req.agent, tool: req.tool })
-    if (req && sessions[req.session]) {
-      var s = sessions[req.session]
-      // Allowed: the tool runs. Denied from the island: Claude is told why
-      // and keeps going.
-      s.state = behavior === "deny" ? "thinking" : "tool"
-      s.updatedAt = now()
-      commit(s)
-    }
-    dropRequest(id, behavior)
-    return true
-  }
-
   // ---------------------------------------------------------------- Antigravity prompts
 
-  // agy asks before running a command or touching a file, but tells no hook
-  // about it, and a hook's "allow" does not skip its prompt. Its own log
-  // (the cli-*.log the agy process holds open) does say it:
-  //   Surfacing tool confirmation: "RunCommand" at step N   → it is asking
-  //   Responding to tool confirmation: … stepIdx=N …         → answered there
-  //   Interrupt cleared pending tool confirmation / Cancelling conversation
-  //                                                          → cancelled there
-  // N is the stepIdx the hook reports. So while a gated step is open
-  // (s.agyStep) or an island request is, the end of that log is read every
-  // 400 ms. Without the log (another agy build), the fallback is: no
-  // PostToolUse and no child process twice in a row (a running command is
-  // always a child of agy). Answers are the prompt's own keys: 1 run,
-  // 2 allow for this conversation, Esc cancel.
-  property var agyBackoff: ({})      // session id → { key, n, next }, not bound to anything
+  // Detect terminal menus only to suspend messaging and background status.
+  property var agyBackoff: ({})
   readonly property var agyWatch: sessionList.filter(s => s.agent === "antigravity" && s.agentPid
     && ((s.agyStep && s.state === "tool") || hasPending(s.id)))
   Timer {
@@ -623,10 +411,10 @@ Item {
               bridge.openKeyRequest(s)
             } else if (req && answered) {
               bridge.logEvent({ event: "(request answered in terminal)", session: id, agent: s.agent, tool: req.tool }, "agy log")
-              bridge.dropRequest(req.id, "elsewhere")
+              bridge.dropRequest(req.id)
             } else if (req && cancelled) {
               bridge.logEvent({ event: "(request cancelled in terminal)", session: id, agent: s.agent, tool: req.tool }, "agy log")
-              bridge.dropRequest(req.id, "elsewhere")
+              bridge.dropRequest(req.id)
               s.agyStep = null
               bridge.setState(id, "interrupted", "agy: cancelled at its prompt")
             }
@@ -643,69 +431,12 @@ Item {
   }
 
   function openKeyRequest(s) {
-    var request = {
-      id: "agy-" + s.id.substring(0, 8) + "-" + s.agyStep.step,
-      agent: s.agent, session: s.id, project: s.project, cwd: s.cwd,
-      tool: s.tool, title: s.title, detail: s.detail,
-      canAlways: true, mode: "", at: now(),
-      via: "keys", step: s.agyStep.step, pids: s.pids || []
-    }
-    logEvent({ event: "(agy prompt)", session: s.id, agent: s.agent, tool: s.tool }, "gated tool waiting, no child process")
-    pending = pending.concat([request])
-    commit(s)
-    permissionArrived(request)
+    pending = pending.concat([{
+      id: "agy-" + s.id + "-" + s.agyStep.step,
+      session: s.id, tool: s.tool, via: "keys", step: s.agyStep.step
+    }])
   }
 
-  // Presses the prompt's key in agy's terminal (tmux in the background, or
-  // its own window, matched exactly) via bin/pixel-island-send --key.
-  signal keyAnswerFailed(string sessionId)
-  function answerWithKey(req, behavior) {
-    if (keySender.running) return false
-    var key = behavior === "allow" ? "1" : behavior === "always" ? "2" : "Escape"
-    keySender.forId = req.session
-    keySender.req = req
-    keySender.command = [pluginDir + "/bin/pixel-island-send", "--key", key].concat((req.pids || []).map(String))
-    keySender.running = true
-    logEvent({ event: "(answered " + behavior + " on island)", session: req.session, agent: req.agent, tool: req.tool }, "key " + key)
-    var s = sessions[req.session]
-    if (s) {
-      s.agyStep = null
-      // Esc at agy's prompt cancels the whole turn and agy reports nothing
-      // more ("Interrupted · What should Antigravity CLI do instead?").
-      if (behavior === "deny") endTurn(s, "interrupted")
-      else s.state = "tool"
-      s.updatedAt = now()
-      commit(s)
-    }
-    dropRequest(req.id, behavior)
-    return true
-  }
-  Process {
-    id: keySender
-    property string forId: ""
-    property var req: null
-    onExited: code => {
-      if (code === 0 || !req) return
-      // The key never reached agy's prompt (no window or pane found, no
-      // wtype): it is still waiting. Put the request back instead of
-      // pretending it was answered.
-      var r = req
-      req = null
-      var s = bridge.sessions[r.session]
-      if (s && !bridge.pending.some(p => p.id === r.id)) {
-        s.agyStep = { step: r.step, at: bridge.now(), quiet: 0 }
-        s.state = "tool"
-        s.updatedAt = bridge.now()
-        bridge.pending = [r].concat(bridge.pending)
-        bridge.commit(s)
-      }
-      bridge.keyAnswerFailed(forId)
-    }
-  }
-
-  // An open island request whose prompt was evidently answered in the
-  // terminal: the tool already ran or failed, the turn ended, or a new prompt
-  // started. Close it and release the hook (it exits without a decision).
   readonly property var settlingEvents: ["PostToolUse", "PostToolUseFailure", "PermissionDenied",
     "Stop", "StopFailure", "UserPromptSubmit", "Interrupt"]
   function settleAnswered(msg) {
@@ -713,65 +444,25 @@ Item {
     var sameTool = msg.event === "PostToolUse" || msg.event === "PostToolUseFailure" || msg.event === "PermissionDenied"
     pending.filter(r => r.session === msg.session && (!sameTool || !msg.tool || r.tool === msg.tool)).forEach(r => {
       logEvent({ event: "(request answered in terminal)", session: r.session, agent: r.agent, tool: r.tool }, "settled by " + msg.event)
-      dropRequest(r.id, "elsewhere")
+      dropRequest(r.id)
     })
   }
 
-  // Answered in the terminal (or abandoned). Allowed → PostToolUse follows;
-  // rejected → the transcript gets an interrupt marker. Look right away.
-  function requestClosedElsewhere(requestId) {
-    var req = null
-    for (var i = 0; i < pending.length; i++) if (pending[i].id === requestId) req = pending[i]
-    if (req) logEvent({ event: "(request closed by agent)", session: req.session, agent: req.agent, tool: req.tool })
-    dropRequest(requestId, "elsewhere")
-    if (req && sessions[req.session]) transcriptCheck.restart()
-  }
-
-  function dropRequest(requestId, how) {
-    var next = pending.filter(r => r.id !== requestId)
-    if (next.length === pending.length) return
-    if (how === "elsewhere" || how === "ended") {
-      // Whoever still waits on the socket (OpenCode's plugin) is told to
-      // stand down, and the socket is closed so it does not leak.
-      var held = sockets[requestId]
-      if (held && held.connected) {
-        held.requestId = ""
-        held.write(JSON.stringify({ behavior: "pass" }) + "\n")
-        held.flush()
-        held.connected = false
-      }
-    }
-    pending = next
-    var socks = {}
-    for (var k in sockets) if (k !== requestId) socks[k] = sockets[k]
-    sockets = socks
-    permissionResolved(requestId, how)
+  function dropRequest(requestId) {
+    pending = pending.filter(r => r.id !== requestId)
   }
 
   function removeSession(id) {
+    pending = pending.filter(r => r.session !== id)
     if (!sessions[id]) return
     var next = {}
     for (var k in sessions) if (k !== id) next[k] = sessions[k]
     sessions = next
-    pending.filter(r => r.session === id).forEach(r => dropRequest(r.id, "ended"))
     rebuild()
   }
 
-  // Forget every session and open request (the island's "refresh"). Hooks
-  // still waiting on a request are released without a decision, so each
-  // agent falls back to its own terminal prompt. Sessions reappear with
-  // their next event.
   function reset() {
-    pending.forEach(r => {
-      var socket = sockets[r.id]
-      if (socket) {
-        socket.requestId = ""
-        socket.write(JSON.stringify({ behavior: "pass" }) + "\n")
-        socket.flush()
-      }
-    })
     pending = []
-    sockets = ({})
     sessions = ({})
     sessionList = []
     logEvent({ event: "(reset)", session: "", agent: "" }, "refresh from the island")
@@ -943,7 +634,7 @@ Item {
   // the current step. Not while a permission or question is open there: its
   // terminal shows a menu, and typing would pick from it.
   signal messageSent(string sessionId, bool ok)
-  function canMessage(s) { return canPreview(s) && !hasPending(s.id) }
+  function canMessage(s) { return canPreview(s) && s.state !== "input" && !hasPending(s.id) }
   function sendMessage(session, text) {
     var s = session || focusSession
     var line = String(text || "").replace(/\s*\n\s*/g, " ").trim()
