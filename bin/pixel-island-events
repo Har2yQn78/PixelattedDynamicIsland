@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""One bounded JSON event per local connection. Only complete records reach QML."""
+import fcntl
+import json
+import os
+from pathlib import Path
+import selectors
+import socket
+import stat
+import sys
+import time
+
+MAX_BYTES = 64 * 1024
+MAX_CLIENTS = 16
+DEADLINE = 2.0
+AGENTS = {"claude", "codex", "antigravity", "opencode"}
+
+
+def record(raw):
+    try:
+        msg = json.loads(raw.decode("utf-8"))
+        if not isinstance(msg, dict) or msg.get("agent") not in AGENTS:
+            return None
+        for key in ("event", "session"):
+            value = msg.get(key)
+            if (not isinstance(value, str) or not 0 < len(value) <= 256 or
+                    value in ("__proto__", "constructor", "prototype") or not value.isprintable()):
+                return None
+        if any(isinstance(v, (dict, list)) for k, v in msg.items() if k != "pids"):
+            return None
+        for key in ("request", "tool", "transcript", "cwd", "project"):
+            value = msg.get(key, "")
+            if not isinstance(value, str) or len(value) > 4096 or "\0" in value:
+                return None
+        if type(msg.get("agentPid", 0)) is not int:
+            return None
+        if not isinstance(msg.get("pids", []), list) or len(msg.get("pids", [])) > 64:
+            return None
+        if any(type(pid) is not int or pid < 1 for pid in msg.get("pids", [])):
+            return None
+        # Re-encode to guarantee a single UTF-8 line within the same byte budget.
+        line = json.dumps(msg, separators=(",", ":"), allow_nan=False).encode()
+        if len(line) > MAX_BYTES:
+            return None
+        reply = b'{"behavior":"pass"}\n' if msg["event"] == "PermissionRequest" else b"ok\n"
+        return line + b"\n", reply
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        return None
+
+
+class Client:
+    def __init__(self):
+        self.expires = time.monotonic() + DEADLINE
+        self.buffer = bytearray()
+
+    def read(self, sock, output):
+        """True only when another chunk is needed. The deadline never slides."""
+        if time.monotonic() >= self.expires:
+            return False
+        chunk = sock.recv(min(8192, MAX_BYTES + 1 - len(self.buffer)))
+        if not chunk:
+            return False
+        part, newline, _ = chunk.partition(b"\n")
+        if len(self.buffer) + len(part) > MAX_BYTES:
+            return False
+        self.buffer.extend(part)
+        if not newline:
+            return True
+        event = record(self.buffer)
+        if event:
+            line, reply = event
+            if len(output) + len(line) > 2 * (MAX_BYTES + 1):
+                return False
+            output.extend(line)
+            sock.sendall(reply)
+        return False
+
+
+def serve(listener):
+    clients = {}
+    # Do not let a slow shell stall client expiry or create an unbounded queue.
+    pipe = sys.stdout.fileno()
+    os.set_blocking(pipe, False)
+    output = bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(listener, selectors.EVENT_READ)
+
+        def close(sock):
+            selector.unregister(sock)
+            del clients[sock]
+            sock.close()
+
+        while True:
+            delay = min((c.expires for c in clients.values()), default=None)
+            ready = selector.select(None if delay is None else max(0, delay - time.monotonic()))
+            for key, _ in ready:
+                sock = key.fileobj
+                if sock == pipe:
+                    try:
+                        sent = os.write(pipe, output)
+                    except BlockingIOError:
+                        continue
+                    del output[:sent]
+                    if not output:
+                        selector.unregister(pipe)
+                elif sock is listener:
+                    try:
+                        conn, _ = listener.accept()
+                    except BlockingIOError:
+                        continue
+                    if len(clients) >= MAX_CLIENTS:
+                        conn.close()
+                        continue
+                    conn.setblocking(False)
+                    clients[conn] = Client()
+                    selector.register(conn, selectors.EVENT_READ)
+                else:
+                    queued = bool(output)
+                    try:
+                        if clients[sock].read(sock, output):
+                            continue
+                    except OSError:
+                        pass
+                    if output and not queued:
+                        selector.register(pipe, selectors.EVENT_WRITE)
+                    close(sock)
+            now = time.monotonic()
+            for sock, client in list(clients.items()):
+                if now >= client.expires:
+                    close(sock)
+
+
+def main():
+    os.umask(0o077)
+    root = Path(os.environ["XDG_RUNTIME_DIR"]) / "pixel-island"
+    root.mkdir(mode=0o700, exist_ok=True)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise SystemExit("Invalid runtime directory")
+    root.chmod(0o700)
+    path = root / "agents.sock"
+    # Serialize shell reloads so a new instance never removes a live socket.
+    with socket.socket(socket.AF_UNIX) as listener:
+        lock = os.open(root, os.O_DIRECTORY | os.O_NOFOLLOW)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if path.exists() and not stat.S_ISSOCK(path.lstat().st_mode):
+            raise SystemExit("Unexpected socket path")
+        path.unlink(missing_ok=True)
+        listener.bind(str(path))
+        listener.listen(MAX_CLIENTS)
+        listener.setblocking(False)
+        try:
+            serve(listener)
+        finally:
+            path.unlink(missing_ok=True)
+            os.close(lock)
+
+
+if __name__ == "__main__":
+    main()

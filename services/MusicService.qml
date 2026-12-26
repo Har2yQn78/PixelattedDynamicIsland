@@ -92,8 +92,13 @@ Item {
   readonly property string title: player ? (player.trackTitle || "") : ""
   readonly property string artist: player ? (player.trackArtist || "") : ""
   readonly property string album: player ? (player.trackAlbum || "") : ""
-  readonly property string artUrl: player ? (player.trackArtUrl || "") : ""
-  // The artwork as the shell may decode it (components/ArtCache.qml).
+  property bool remoteArt: false
+  Binding { target: ArtCache; property: "remoteArt"; value: music.remoteArt }
+  readonly property string artUrl: {
+    const url = player ? (player.trackArtUrl || "") : ""
+    return ArtCache.accepts(url) ? url : ""
+  }
+  // The artwork as the shell may decode it (services/ArtCache.qml).
   readonly property string art: ArtCache.lookup(artUrl, ArtCache.revision)
   onArtUrlChanged: ArtCache.request(artUrl)
   readonly property string identity: player ? (player.identity || "") : ""

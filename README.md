@@ -15,7 +15,7 @@ omarchy plugin enable io.github.har2yqn78.pixel-island
 
 This is an early release. The UI previews use Qt with simulated data. Live integration testing on an Omarchy desktop is still pending. If another island occupies the same area, move or disable it first. Pixel Island leaves your bar configuration alone.
 
-The plugin uses the desktop's Python 3, Bash, jq, procps, wl-clipboard, notify-send and xdg-open. ImageMagick and curl handle cover artwork. Install cava for a 12-band PipeWire visualizer. Terminal interaction uses tmux or wtype where available. Player actions depend on MPRIS support.
+The plugin uses the desktop's Python 3, Bash, jq, procps, wl-clipboard, notify-send and xdg-open. ImageMagick 7 handles cover artwork. Install cava for a 12-band PipeWire visualizer. Terminal interaction uses tmux or wtype where available. Player actions depend on MPRIS support.
 
 ## Make it yours
 
@@ -39,6 +39,7 @@ Preferences are stored in ~/.config/omarchy/pixel-island.json. Manual edits relo
 {
   "knightName": "Ser Harry",
   "idleSeconds": 40,
+  "remoteArt": false,
   "theme": "frost",
   "minimal": false,
   "screen": "",
@@ -46,6 +47,12 @@ Preferences are stored in ~/.config/omarchy/pixel-island.json. Manual edits relo
   "reduceMotion": false
 }
 ```
+
+## Privacy and resource limits
+
+- **Online covers** starts off. Local and embedded images still work. Turning it on lets the plugin contact player-supplied HTTPS hosts, which can see your IP address and the requested cover URL. Downloads use a validated public IPv4 destination with hostname verification. HTTP, redirects, nonstandard ports and mixed public/private DNS results are rejected. Unavailable artwork falls back to the knight. The image helper selects a raster decoder by signature before starting ImageMagick.
+- Agent events use a private socket under `$XDG_RUNTIME_DIR/pixel-island`. A helper tied to the shell accepts up to 16 simultaneous clients, one JSON line per connection, 64 KiB per event and a two-second deadline. Excess or malformed events are discarded. No separate installation is needed.
+- Transcript monitoring and previews accept single-link regular JSONL files owned by your user under `~/.claude/projects`, `~/.codex/sessions` or `~/.gemini/antigravity-cli/brain`, matched to the corresponding agent. Symlinked paths and custom transcript roots are unsupported. Terminal permissions remain unchanged.
 
 ## Controls
 
@@ -88,7 +95,7 @@ omarchy plugin remove io.github.har2yqn78.pixel-island
 
 ## Development
 
-Island.qml connects Quickshell to the UI in ui/Board.qml. New activity, timeout, naming and loop rules live in src/logic.ts. Run `node tools/build.mjs` with Node 24 to regenerate ui/Logic.js. Quickshell loads the generated script. Node is only needed for development. QML bindings and the OpenCode adapter use JavaScript. Python handles agent hooks, discovery, setup and transcript processing. No separate daemon is required.
+Island.qml connects Quickshell to the UI in ui/Board.qml. New activity, timeout, naming and loop rules live in src/logic.ts. Run `node tools/build.mjs` with Node 24 to regenerate ui/Logic.js. Quickshell loads the generated script. Node is only needed for development. QML bindings and the OpenCode adapter use JavaScript. Python handles agent hooks, discovery, setup and transcript processing. The shell starts and stops the local event helper.
 
 Run `bash tests/check.sh` and `omarchy-plugin-validate .` before contributing. Run tools/Preview.qml and tools/Themes.qml with a Qt 6 QML runner from the repository root to regenerate the previews. Rebuild art with `node tools/art.cjs` using sharp and the font with `python3 tools/typeface.py` using fontTools and Python 3.10+.
 

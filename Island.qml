@@ -25,9 +25,10 @@ Item {
     atomicWrites: true
     printErrors: false
     onFileChanged: reload()
+    onLoadFailed: app.config = ({})
     onLoaded: {
       try { app.config = JSON.parse(text()) || {} }
-      catch (e) { console.warn("Pixel Island settings",e) }
+      catch (e) { app.config = ({}); console.warn("Pixel Island settings",e) }
     }
   }
   function save(key, val) {
@@ -42,6 +43,7 @@ Item {
   Timer { id: pauseGrace; interval: 9000 }
   MusicService {
     id: music
+    remoteArt: app.config.remoteArt === true
     tracking: app.loopB >= 0 || (!app.hidden && board.expanded && board.page === "Music")
     onTrackChanged: peek.restart()
     onPlayingChanged: if (!playing) pauseGrace.restart()

@@ -14,6 +14,8 @@ import json
 import os
 import re
 import sys
+import stat
+from pathlib import Path
 
 ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07|[\x00-\x08\x0b-\x1f]")
 # Output lines per tool result (the feed asks for more when it is expanded).
@@ -267,7 +269,59 @@ def antigravity(entries):
     return flatten(items)
 
 
+ROOTS = {
+    "claude": ".claude/projects",
+    "codex": ".codex/sessions",
+    "antigravity": ".gemini/antigravity-cli/brain",
+}
+
+
+def open_transcript(agent, path):
+    # Traverse each directory relative to an already-open descriptor. Neither
+    # a symlink at the agent root nor a swap after validation can redirect IO.
+    root = Path(HOME) / ROOTS[agent]
+    file = Path(path)
+    relative = file.relative_to(root)
+    if ".." in relative.parts or file.suffix != ".jsonl":
+        raise ValueError("not a transcript")
+    if len(relative.parts) > 24:
+        raise ValueError("too many path segments")
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+    directory = os.open(HOME, flags)
+    try:
+        for part in file.relative_to(HOME).parts[:-1]:
+            child = os.open(part, flags, dir_fd=directory)
+            os.close(directory)
+            directory = child
+        fd = os.open(file.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+    finally:
+        os.close(directory)
+    with_file = os.fdopen(fd, "rb")
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        with_file.close()
+        raise ValueError("not a private regular file")
+    return with_file
+
+
+def watch(args):
+    # Both mtime and data come from the same descriptor as preview reads.
+    for index in range(0, len(args) - 2, 3):
+        agent, session, path = args[index:index + 3]
+        try:
+            with open_transcript(agent, path) as f:
+                info = os.fstat(f.fileno())
+                f.seek(max(0, info.st_size - 32768))
+                lines = f.read(32768).decode("utf-8", "replace").split("\n")[-17:]
+                print(json.dumps([session, info.st_mtime, lines]))
+        except (ValueError, KeyError, OSError):
+            continue
+
+
 def main():
+    if sys.argv[1:2] == ["--watch"]:
+        return watch(sys.argv[2:])
+
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
     agent, path = sys.argv[1], sys.argv[2]
@@ -279,7 +333,7 @@ def main():
     # or a long tool output can make a single entry megabytes long.
     items, lines, rest = [], [], b""
     try:
-        with open(path, "rb") as f:
+        with open_transcript(agent, path) as f:
             pos = f.seek(0, os.SEEK_END)
             read = 0
             while pos > 0 and read < MAX_BYTES:

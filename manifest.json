@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.har2yqn78.pixel-island",
   "name": "Pixel Island",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "author": "Pixel Island contributors",
   "license": "MIT",
   "description": "A medieval pixel-art island for Omarchy with a knight, music, timers, file shelf and agent controls.",

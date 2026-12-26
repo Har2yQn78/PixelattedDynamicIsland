@@ -1,139 +1,154 @@
-#!/bin/bash
-# Artwork for the island, decoded outside the shell.
-#
-#   echo <url> | pixel-island-art
-#
-# Reads one image URL on stdin (file://, http(s):// or data:image/...;base64,
-# as a media player or the shelf gives it), and prints the file:// URL of a
-# small PNG made from it, or nothing if it is not a plain, reasonably sized
-# image. The island only ever loads that PNG, so a hostile or huge artwork
-# (a tiny progressive JPEG declaring 30000x30000 pixels, say) costs this
-# short-lived process, not the shell.
-#
-# - The source is read with a byte cap; remote art over HTTPS (or HTTP) only,
-#   with a time limit.
-# - The header is read without decoding pixels; only JPEG, PNG, WebP, GIF,
-#   BMP, AVIF and HEIC up to 4096x4096 go on.
-# - Decoding runs under ImageMagick's resource limits, a memory ulimit and
-#   a timeout, one thread, first frame only.
-# The thumbnails live in $XDG_RUNTIME_DIR/pixel-island/art (private, wiped
-# at logout), named by a hash of the source, and only the newest are kept.
+#!/usr/bin/env python3
+"""Read one MPRIS artwork URL on stdin. Emit only a private PNG thumbnail."""
+import base64
+import hashlib
+import http.client
+import ipaddress
+import os
+from pathlib import Path
+import re
+import resource
+import signal
+import socket
+import ssl
+import stat
+import subprocess
+import sys
+import tempfile
+from urllib.parse import unquote, urlsplit
 
-set -u
-command -v magick >/dev/null || exit 0
+MAX_URL = 4 * 1024 * 1024
+MAX_BYTES = 16 * 1024 * 1024
+SIZE = 256
 
-MAX_URL=$((4 * 1024 * 1024))     # a data: URL carries the whole image
-MAX_BYTES=$((16 * 1024 * 1024))
-MAX_SIDE=4096
-SIZE=256
-KEEP=64
 
-dir="${XDG_RUNTIME_DIR:-/tmp}/pixel-island"
-art="$dir/art"
-mkdir -p -m 700 "$dir" "$art" 2>/dev/null || exit 0
-# Ours, a real directory, private: nothing to follow or share.
-[[ -d $art && ! -L $art && -O $art && ! -L $dir && -O $dir ]] || exit 0
-chmod 700 "$art"
+def public_endpoint(host):
+    if (not re.fullmatch(r"[a-z0-9.-]+", host) or "." not in host or
+            host.endswith((".local", ".lan", ".internal", ".localhost", ".home.arpa", "."))):
+        raise ValueError("invalid hostname")
+    answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    for _, _, _, _, address in answers:
+        ip = ipaddress.ip_address(address[0])
+        if (not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback
+                or ip.is_link_local or ip.is_unspecified or getattr(ip, "ipv4_mapped", None)
+                or getattr(ip, "sixtofour", None) or getattr(ip, "teredo", None)):
+            raise ValueError("non-public address")
+    # Use a validated IPv4 endpoint directly. No second lookup or proxy.
+    for family, _, _, _, address in answers:
+        if family == socket.AF_INET:
+            return address
+    raise ValueError("no public IPv4 endpoint")
 
-# Percent-decoding without a python3 start (about 20 ms): backslashes are
-# doubled first so printf %b only sees the \xHH it is meant to.
-unpct() {
-  local v=${1//\\/\\\\}
-  printf '%b' "${v//%/\\x}"
-}
 
-url=$(head -c "$MAX_URL" | head -n 1 | tr -d '\r')
-[[ -n $url ]] || exit 0
+class CoverConnection(http.client.HTTPSConnection):
+    def connect(self):
+        address = public_endpoint(self.host)
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as raw:
+            raw.settimeout(5)
+            raw.connect(address)
+            self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
 
-# A local file rewritten in place (a player's /tmp/cover.jpg per track) must not
-# keep its first thumbnail: its mtime and size are part of the key.
-keysrc=$url
-case "$url" in
-  file://*)
-    fp=${url#file://}; fp=${fp#localhost}
-    fp=$(unpct "$fp") || fp=
-    [[ $fp == /* ]] && keysrc="$url $(stat -c '%Y:%s' -- "$fp" 2>/dev/null)"
-    ;;
-esac
-key=$(printf '%s' "$keysrc" | sha256sum | cut -c1-32)
-out="$art/$key.png"
-if [[ -f $out && ! -L $out ]]; then
-  touch "$out"
-  printf 'file://%s\n' "$out"
-  exit 0
-fi
 
-work=$(mktemp -d "$art/.work.XXXXXX") || exit 0
-trap 'rm -rf "$work"' EXIT
-src="$work/src"
+def download(url):
+    # No credentials, alternate ports, redirects or HTTP. Verify TLS for the
+    # original hostname even though the TCP connection targets a pinned IP.
+    if len(url) > 8192 or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?:[/?][^\x00-\x20\\#]*)?", url):
+        raise ValueError("invalid artwork URL")
+    parts = urlsplit(url)
+    conn = CoverConnection(parts.hostname, timeout=5)
+    try:
+        path = (parts.path or "/") + ("?" + parts.query if parts.query else "")
+        conn.request("GET", path, headers={"Accept": "image/*", "Connection": "close"})
+        with conn.getresponse() as response:
+            if response.status != 200:
+                raise ValueError("unexpected status")
+            return response.read(MAX_BYTES + 1)
+    finally:
+        conn.close()
 
-case "$url" in
-  file://*)
-    path=${url#file://}
-    path=${path#localhost}
-    # Percent-decoding, as file URLs from players and the shelf use it.
-    path=$(unpct "$path") || exit 0
-    [[ $path == /* && -f $path && -r $path ]] || exit 0
-    head -c $((MAX_BYTES + 1)) -- "$path" >"$src" 2>/dev/null || exit 0
-    ;;
-  https://* | http://*)
-    command -v curl >/dev/null || exit 0
-    # Art URLs come from a player or a web page: no blind requests to this
-    # machine or the local network (loopback, private, link-local, .local).
-    hostpart=${url#*://}; hostpart=${hostpart%%[/?#]*}; hostpart=${hostpart##*@}
-    if [[ $hostpart == \[* ]]; then host=${hostpart%%]*}; host=${host#[}; else host=${hostpart%%:*}; fi
-    host=${host,,}
-    case "$host" in
-      "" | localhost | *.localhost | *.local | *.internal | *.lan | *:* | 0.* | 10.* | 127.* | 169.254.* | 192.168.* | 172.1[6-9].* | 172.2[0-9].* | 172.3[01].* | 100.6[4-9].* | 100.[7-9][0-9].* | 100.1[01][0-9].* | 100.12[0-7].*) exit 0 ;;
-    esac
-    [[ $host =~ ^[0-9]+$ || $host =~ ^0x ]] && exit 0
-    # The URL goes in on stdin as curl config, not as an argument (arguments
-    # are visible to other users, and say what is playing).
-    quoted=${url//\\/\\\\}
-    quoted=${quoted//\"/\\\"}
-    printf 'url = "%s"\n' "$quoted" |
-      curl -K - -fsSL --proto '=https,http' --proto-redir '=https' --max-redirs 3 \
-        --connect-timeout 5 --max-time 15 --max-filesize "$MAX_BYTES" 2>/dev/null |
-      head -c $((MAX_BYTES + 1)) >"$src"
-    ;;
-  data:image/*\;base64,*)
-    printf '%s' "${url#*,}" | base64 -d 2>/dev/null | head -c $((MAX_BYTES + 1)) >"$src"
-    ;;
-  *)
-    exit 0
-    ;;
-esac
 
-bytes=$(stat -c %s -- "$src" 2>/dev/null || echo 0)
-(( bytes > 0 && bytes <= MAX_BYTES )) || exit 0
+def source(url, remote):
+    if url.startswith("https://") and remote:
+        return download(url)
+    if url.startswith("data:image/"):
+        header, payload = url.split(",", 1)
+        if header.endswith(";base64"):
+            return base64.b64decode(payload, validate=True)
+    if url.startswith("file://"):
+        parts = urlsplit(url)
+        path = unquote(parts.path)
+        if parts.netloc not in ("", "localhost") or not path.startswith("/"):
+            raise ValueError("invalid file URL")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            info = os.fstat(fd)
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_BYTES:
+                return f.read(MAX_BYTES + 1)
+    raise ValueError("unsupported artwork")
 
-export MAGICK_THREAD_LIMIT=1 OMP_NUM_THREADS=1
-limits=(-limit memory 128MiB -limit map 256MiB -limit disk 0 -limit area 16MP
-  -limit width "$MAX_SIDE" -limit height "$MAX_SIDE" -limit list-length 8 -limit time 10)
 
-# Header only (no pixels): format and size of the first frame.
-read -r fmt w h < <(
-  ulimit -v 1048576
-  timeout 5 magick identify "${limits[@]}" -ping -format '%m %w %h\n' "$src[0]" 2>/dev/null | head -n 1
-)
-case "${fmt:-}" in
-  JPEG | PNG | WEBP | GIF | BMP | BMP3 | AVIF | HEIC) ;;
-  *) exit 0 ;;
-esac
-[[ ${w:-} =~ ^[0-9]+$ && ${h:-} =~ ^[0-9]+$ ]] || exit 0
-(( w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE )) || exit 0
+def decoder(data):
+    # Never ask ImageMagick to auto-identify arbitrary player input.
+    for signature, fmt in ((b"\x89PNG\r\n\x1a\n", "PNG"), (b"\xff\xd8\xff", "JPEG"),
+                           (b"GIF87a", "GIF"), (b"GIF89a", "GIF"), (b"BM", "BMP")):
+        if data.startswith(signature):
+            return fmt
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "WEBP"
+    if data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"heic", b"heix"):
+        return "HEIC"
+    raise ValueError("unknown image signature")
 
-# The real decode, read as the format the header said and nothing else.
-(
-  ulimit -v 1048576
-  timeout 10 magick "${limits[@]}" -define jpeg:size=$((SIZE * 2))x$((SIZE * 2)) \
-    "$fmt:$src[0]" -auto-orient -thumbnail "${SIZE}x${SIZE}^" -gravity center -extent "${SIZE}x${SIZE}" -strip \
-    -define png:compression-level=3 "PNG32:$work/out.png" 2>/dev/null
-) || exit 0
-[[ -s $work/out.png ]] || exit 0
-mv -f -- "$work/out.png" "$out" || exit 0
 
-# Keep the newest few.
-ls -1t -- "$art"/*.png 2>/dev/null | tail -n +$((KEEP + 1)) | xargs -r -d '\n' rm -f --
+def thumbnail(data):
+    if not 0 < len(data) <= MAX_BYTES:
+        raise ValueError("invalid image size")
+    fmt = decoder(data)
+    command = ["magick", "-limit", "thread", "1", "-limit", "memory", "128MiB",
+               "-limit", "map", "256MiB", "-limit", "disk", "0", "-limit", "area", "16MP",
+               "-limit", "width", "4096", "-limit", "height", "4096", "-limit", "list-length", "8",
+               "-limit", "time", "10", "-define", "jpeg:size=512x512", fmt + ":-[0]",
+               "-auto-orient", "-thumbnail", f"{SIZE}x{SIZE}^", "-gravity", "center",
+               "-extent", f"{SIZE}x{SIZE}", "-strip", "PNG32:-"]
+    return subprocess.run(command, input=data, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, timeout=10, check=True).stdout
 
-printf 'file://%s\n' "$out"
+
+def main():
+    os.umask(0o077)
+    signal.alarm(20)
+    resource.setrlimit(resource.RLIMIT_AS, (1024**3, 1024**3))
+    raw = sys.stdin.buffer.readline(MAX_URL + 2).removesuffix(b"\n")
+    if len(raw) > MAX_URL:
+        return
+    url = raw.decode("utf-8")
+    data = source(url, sys.argv[1:] == ["--remote"])
+    if len(data) > MAX_BYTES:
+        return
+    root = Path(os.environ["XDG_RUNTIME_DIR"]) / "pixel-island"
+    art = root / "art"
+    for folder in (root, art):
+        folder.mkdir(mode=0o700, exist_ok=True)
+        info = folder.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            return
+    target = art / (hashlib.sha256(data).hexdigest()[:32] + ".png")
+    if not target.is_file() or target.is_symlink():
+        png = thumbnail(data)
+        if not png.startswith(b"\x89PNG\r\n\x1a\n"):
+            return
+        with tempfile.TemporaryDirectory(dir=art) as tmp:
+            image = Path(tmp) / "cover.png"
+            image.write_bytes(png)
+            image.replace(target)
+    os.utime(target, follow_symlinks=False)
+    for stale in sorted(art.glob("*.png"), key=lambda p: p.lstat().st_mtime, reverse=True)[64:]:
+        stale.unlink(missing_ok=True)
+    print(target.as_uri())
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, http.client.HTTPException):
+        pass  # The UI falls back to the knight.

@@ -4,6 +4,7 @@ node tests/logic.mjs
 node --check agents/opencode/pixel-island.js
 python3 tests/check_qml.py
 python3 tests/permissions.py
+python3 tests/review.py
 for file in bin/*; do
   [[ -f "$file" ]] || continue
   if grep -q '^#!/usr/bin/env python3' "$file"; then python3 -m py_compile "$file"; else bash -n "$file"; fi

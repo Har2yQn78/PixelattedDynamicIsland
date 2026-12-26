@@ -414,14 +414,20 @@ Rectangle {
         Row {
           spacing: 5
           Key {
-            width: 162; title: host.config.screen || "Follow focus"
+            width: 122; title: host.config.screen || "Follow focus"
             onHit: {
               let list = [""].concat(host.monitors)
               host.save("screen",list[(list.indexOf(host.config.screen || "")+1)%list.length])
             }
           }
-          Key { width: 98; title: "Gap " + host.gap; onHit: host.save("gap",host.gap >= 48 ? 0 : host.gap+8) }
-          Key { width: 190; title: host.config.reduceMotion ? "Motion off" : "Motion on"; onHit: host.save("reduceMotion",!host.config.reduceMotion) }
+          Key { width: 68; title: "Gap " + host.gap; onHit: host.save("gap",host.gap >= 48 ? 0 : host.gap+8) }
+          Key { width: 96; title: host.config.reduceMotion ? "Motion off" : "Motion on"; onHit: host.save("reduceMotion",!host.config.reduceMotion) }
+          Key {
+            width: 159
+            hot: host.config.remoteArt === true
+            title: hot ? "Online covers on" : "Online covers off"
+            onHit: host.save("remoteArt",host.config.remoteArt !== true)
+          }
         }
       }
     }

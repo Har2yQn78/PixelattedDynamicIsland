@@ -21,6 +21,17 @@ import Quickshell.Io
 // a short hash, never by the URL itself.
 Singleton {
   id: cache
+  property bool remoteArt: false
+  function accepts(url) {
+    return url.startsWith("file://") || url.startsWith("data:image/") ||
+      (remoteArt && url.startsWith("https://"))
+  }
+  onRemoteArtChanged: {
+    if (remoteArt) return
+    queue = queue.filter(url => accepts(url))
+    queueBytes = queue.reduce((total, url) => total + url.length, 0)
+    if (current.startsWith("https://") && proc.running) proc.running = false
+  }
 
   readonly property string helper: {
     var u = String(Qt.resolvedUrl("../bin/pixel-island-art"))
@@ -58,7 +69,7 @@ Singleton {
   property var failedAt: ({})  // key -> ms of the last miss
 
   function request(url) {
-    if (!url || (busy && url === current) || queue.indexOf(url) !== -1) return
+    if (!url || !accepts(url) || (busy && url === current) || queue.indexOf(url) !== -1) return
     var k = key(url)
     if (results.hasOwnProperty(k)) {
       if (results[k] !== "" || url.length > maxUrl || Date.now() - (failedAt[k] || 0) < retryAfter) return
@@ -75,6 +86,7 @@ Singleton {
     busy = true
     current = queue.shift()
     queueBytes -= current.length
+    proc.command = remoteArt && current.startsWith("https://") ? [helper, "--remote"] : [helper]
     proc.stdinEnabled = true
     proc.running = true
   }
@@ -90,7 +102,6 @@ Singleton {
 
   Process {
     id: proc
-    command: [cache.helper]
     // The URL goes over stdin, not as an argument (arguments are visible to
     // other users, and say what is playing).
     onStarted: { write(cache.current + "\n"); stdinEnabled = false }

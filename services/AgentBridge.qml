@@ -12,7 +12,6 @@ Item {
   // No XDG_RUNTIME_DIR: no bridge at all (a /tmp fallback is predictable, and
   // the hooks would look under /run/user/<uid> anyway).
   readonly property string runtimeDir: Quickshell.env("XDG_RUNTIME_DIR") ? Quickshell.env("XDG_RUNTIME_DIR") + "/pixel-island" : ""
-  readonly property string socketPath: runtimeDir + "/agents.sock"
   readonly property string home: Quickshell.env("HOME") || ""
   property string defaultAgent: ""   // Omarchy's default agent id
   // Usage records written by Omarchy's agents panel (claude.json, codex.json…).
@@ -50,7 +49,7 @@ Item {
   property var pending: []          // oldest first
   readonly property var usage: usageOf(usageFor)
 
-  readonly property bool listening: server.active
+  readonly property bool listening: server.running
   readonly property var busySessions: sessionList.filter(s => isBusy(s) && !hasPending(s.id))
   readonly property var attentionSessions: sessionList.filter(s => needsYou(s) && !hasPending(s.id))
   readonly property bool busy: busySessions.length > 0
@@ -89,26 +88,12 @@ Item {
 
   // ---------------------------------------------------------------- socket
 
+  // Only bounded, validated JSON lines can reach the QML stream parser.
   Process {
-    id: prepare
-    command: ["sh", "-c", "mkdir -p -m 700 \"$1\" && chmod 700 \"$1\" && rm -f \"$2\"", "sh", bridge.runtimeDir, bridge.socketPath]
-    running: bridge.runtimeDir !== ""
-    onExited: code => server.active = code === 0
-  }
-
-  SocketServer {
     id: server
-    active: false
-    path: bridge.socketPath
-
-    handler: Socket {
-      id: connection
-
-      parser: SplitParser {
-        onRead: line => bridge.receive(line, connection)
-      }
-
-    }
+    command: [bridge.pluginDir + "/bin/pixel-island-events"]
+    running: bridge.runtimeDir !== "" && bridge.pluginDir !== ""
+    stdout: SplitParser { onRead: line => bridge.receive(line) }
   }
 
   // ---------------------------------------------------------------- events
@@ -125,12 +110,14 @@ Item {
     eventLog = eventLog.concat([entry]).slice(-80)
   }
 
-  // The path comes off the socket and is handed to stat/tail and the preview
-  // helper: only files under the agents' own folders in $HOME.
-  function validTranscript(path) {
-    var p = String(path)
-    return home !== "" && p.indexOf(home + "/") === 0 && p.indexOf("/../") === -1
-      && /\/\.(claude|codex|gemini)[^/]*\//.test(p.substring(home.length))
+  // Cheap eligibility check only. Both readers enforce confinement with
+  // directory descriptors and O_NOFOLLOW inside pixel-island-transcript.
+  function validTranscript(agent, path) {
+    const roots = { claude: "/.claude/projects/", codex: "/.codex/sessions/",
+                    antigravity: "/.gemini/antigravity-cli/brain/" }
+    return home !== "" && typeof path === "string" && !!roots[agent]
+      && path.startsWith(home + roots[agent]) && path.endsWith(".jsonl")
+      && !path.includes("/../") && !path.includes("\0")
   }
 
   function sessionFor(msg) {
@@ -163,7 +150,7 @@ Item {
     if (msg.agentPid) s.agentPid = msg.agentPid
     if (msg.mode) s.mode = msg.mode
     if (msg.entry) s.entry = msg.entry
-    if (msg.transcript && validTranscript(msg.transcript)) s.transcript = msg.transcript
+    if (msg.transcript && validTranscript(s.agent, msg.transcript)) s.transcript = msg.transcript
     s.updatedAt = now()
     s.lastEventAt = now()
     return s
@@ -202,20 +189,15 @@ Item {
   readonly property var orderedEvents: ["UserPromptSubmit", "PreToolUse", "PostToolUse", "PostToolUseFailure",
     "PermissionDenied", "PreCompact", "PostCompact", "Stop", "StopFailure", "Interrupt", "Question"]
 
-  function receive(line, socket) {
+  function receive(line) {
     var msg
     try { msg = JSON.parse(line) } catch (e) { msg = null }
-    // Release legacy hooks immediately with no decision. Never hold a socket
-    // or route a request to the panel, including after a live update.
     const ev = msg && msg.event
-    socket.write(ev === "PermissionRequest" ? '{"behavior":"pass"}\n' : 'ok\n')
-    socket.flush()
-    socket.connected = false
     if (!ev || !msg.agent || String(msg.entry || "").startsWith("sdk")) return
     if (ev === "PermissionRequest" || ev === "PermissionNotice" ||
         (ev === "Notification" && msg.kind === "permission_prompt")) {
       const id = msg.request || ("terminal-" + msg.session)
-      if (msg.session && !pending.some(r => r.id === id))
+      if (msg.session && pending.length < 128 && !pending.some(r => r.id === id))
         pending = pending.concat([{id: id, session: msg.session, tool: msg.tool || ""}])
       return
     }
@@ -231,6 +213,7 @@ Item {
       return
     }
 
+    if (sessionList.length >= 128 && !sessions[msg.session]) return
     var s = sessionFor(msg)
     var ts = Number(msg.ts) || 0
     if (orderedEvents.indexOf(ev) !== -1) {
@@ -523,15 +506,15 @@ Item {
     id: transcriptProbe
     stdout: StdioCollector {
       onStreamFinished: {
-        var blocks = text.split("\u001e")
-        for (var b = 0; b < blocks.length; b++) {
-          var lines = blocks[b].split("\n").filter(l => l !== "")
-          if (lines.length < 1) continue
-          var head = lines[0].split("\t")
-          var s = bridge.sessions[head[0]]
+        for (const line of text.split("\n")) {
+          if (!line) continue
+          let row
+          try { row = JSON.parse(line) } catch (e) { continue }
+          if (!Array.isArray(row) || row.length !== 3) continue
+          const s = bridge.sessions[row[0]]
           if (!s || !bridge.isBusy(s) || bridge.hasPending(s.id)) continue
-          var mtime = Number(head[1]) * 1000
-          var end = bridge.transcriptEnding(lines.slice(1), s.turnStartedAt)
+          const mtime = Number(row[1]) * 1000
+          const end = bridge.transcriptEnding(row[2], s.turnStartedAt)
           if (end.interrupted) {
             bridge.setState(s.id, "interrupted", "transcript: interrupted by user")
           } else if (end.ended && bridge.now() - end.ended > 3000) {
@@ -557,12 +540,8 @@ Item {
       var watch = bridge.sessionList.filter(s => s.transcript && bridge.isBusy(s))
       if (!watch.length) return
       var args = []
-      watch.forEach(s => { args.push(s.id); args.push(s.transcript) })
-      // Per session: "id<TAB>mtime" then the last lines of the transcript,
-      // blocks separated by an ASCII record separator.
-      transcriptProbe.command = ["sh", "-c",
-        "while [ $# -gt 1 ]; do if [ -f \"$2\" ]; then printf '%s\\t%s\\n' \"$1\" \"$(stat -c %Y \"$2\")\"; tail -c 32768 \"$2\" | tail -n 16; printf '\\036'; fi; shift 2; done",
-        "sh"].concat(args)
+      watch.forEach(s => args.push(s.agent, s.id, s.transcript))
+      transcriptProbe.command = [bridge.pluginDir + "/bin/pixel-island-transcript", "--watch"].concat(args)
       transcriptProbe.running = true
     }
   }
